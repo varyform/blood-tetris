@@ -1,0 +1,120 @@
+/// `tetris --self-test` runs the real renderer and mixer without a window or a speaker and checks
+/// what comes out by numbers. It exits with 1 if anything is off.
+namespace tetris
+
+const TW: f32 = 1280.0
+const TH: f32 = 860.0
+
+struct Lab { app: App, canvas: Canvas, u: Vec<f32>, failed: u64, most: u64 }
+
+priv fn Lab.run(mut l: Lab, frames: u64) needs { Native } {
+    for _ in 0..frames {
+        l.app.update(1.0 / 60.0)
+        draw(l.app, mut l.canvas)
+        l.most = std.num.max(l.most, l.canvas.insts.len())
+        uniforms(l.app, TW, TH, mut l.u)
+        Native.frame(l.u, l.canvas.insts)
+    }
+}
+
+/// Mean colour of a square around a point given in world units.
+priv fn look(x: f32, y: f32, half: f32) -> Rgb needs { Native } {
+    let s = view_scale(TW, TH)
+    let out = Vec.filled<f32>(3, 0.0)
+    let side = (half * 2.0 * s).to_u32()
+    Native.probe((TW * 0.5 + (x - half) * s).to_u32(), (TH * 0.5 - (y + half) * s).to_u32(), side, side, mut out)
+    Rgb { r: out[0], g: out[1], b: out[2] }
+}
+
+priv fn Lab.expect(mut l: Lab, ok: bool, what: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${if ok { "ok  " } else { "FAIL" }} $what")
+    if !ok { l.failed += 1 }
+}
+
+priv fn show(c: Rgb) -> str { "(${c.r}, ${c.g}, ${c.b})" }
+
+pub fn run_lab() -> u8 needs { Native, std.sys.Stdio } {
+    let code = Native.open(TW, TH, 1)
+    if code != 0 {
+        std.sys.Stdio.eprintln("FAIL open: step $code")
+        return 1
+    }
+    let advances = Vec.filled<f32>(95, 0.0)
+    Native.advances(mut advances)
+    let l = Lab { app: App.new(5, 1234), canvas: Canvas.new(move advances), u: [], failed: 0, most: 0 }
+    l.expect(l.canvas.advances[33] > 0.3 && l.canvas.advances[33] < 1.0, "glyph widths: A is ${l.canvas.advances[33]} em")
+
+    let from = std.perf.now_ns()
+    let frames: u64 = 0
+    while !l.app.music_ready { l.run(1); frames += 1 }
+    std.sys.Stdio.eprintln("     sound and music made in $frames frames, ${(std.perf.now_ns() - from) / 1_000_000} ms")
+    l.run(90)
+    let z = look(-10.45, 7.6, 0.25)
+    l.expect(z.r > z.g * 1.3 && z.r > 0.3, "title block is red ${show(z)}")
+    let press = look(0.0, 1.0, 1.0)
+    let sky = look(11.0, 0.5, 0.8)
+    l.expect(press.g > sky.g + 0.05, "prompt ${show(press)} stands out from the sky ${show(sky)}")
+    l.expect(sky.r + sky.g + sky.b > 0.02 && sky.r + sky.g + sky.b < 1.5, "sky is lit but dark")
+
+    let levels = Vec.filled<f32>(2, 0.0)
+    l.app.key(36, true)
+    l.run(60)
+    Native.mix_probe(48_000 * 20, mut levels)
+    l.expect(levels[0] > 0.2 && levels[0] < 0.99 && levels[1] > 0.04, "music: peak ${levels[0]}, rms ${levels[1]}")
+
+    // Nine columns of four rows, and an I to finish them.
+    for y in 0..4i32 { for x in 0..9i32 { l.app.game.set(x, y, ((x + y) % 7 + 1).to_u8()) } }
+    l.app.game.set(0, 4, 7)
+    l.app.game.piece = Piece { kind: 0, rot: 1, x: 9, y: 14 }
+    l.run(30)
+    let red = look(cell_x(0), cell_y(4), 0.3)
+    for k in 0..7u64 {
+        // Row 1 holds the kinds in order, starting at 1.
+        let c = look(cell_x((k.to_i32() + 6) % 7), cell_y(1), 0.4)
+        let top = std.f32.max(c.r, std.f32.max(c.g, c.b))
+        let low = std.f32.min(c.r, std.f32.min(c.g, c.b))
+        l.expect(top > 0.45 && top < 0.98 && (top - low) / top > 0.45, "block colour $k is bright and saturated ${show(c)}")
+    }
+    let empty = look(cell_x(2), cell_y(9), 0.3)
+    l.expect(red.r > 0.35 && red.r > red.b * 1.5, "a Z cell is red ${show(red)}")
+    l.expect(empty.r < 0.35 && red.r > empty.r + 0.2, "an empty cell is dark ${show(empty)}")
+    let before = look(0.0, cell_y(1), 0.5)
+    l.app.key(49, true)
+    l.run(8)
+    let burning = look(0.0, cell_y(1), 0.5)
+    l.expect(burning.g > before.g + 0.15, "clearing rows burn: ${show(before)} to ${show(burning)}")
+    l.expect(l.app.game.phase is .Clearing, "four rows are clearing")
+    Native.mix_probe(48_000, mut levels)
+    l.expect(levels[0] <= 1.0 && levels[1] > 0.05, "tetris sound: peak ${levels[0]}, rms ${levels[1]}")
+    l.run(60)
+    l.expect(l.app.game.lines == 4, "four lines counted")
+    l.run(120)
+    let calm = look(0.0, cell_y(1), 0.5)
+    l.expect(calm.g < burning.g - 0.1, "the light dies down ${show(calm)}")
+
+    l.app.key(53, true)
+    l.run(20)
+    l.expect(l.app.mode is .Paused, "escape pauses")
+    l.app.key(53, true)
+
+    // A careless player, to reach every effect and the end of the game.
+    let rng = std.rand.seeded(11)
+    let start = std.perf.now_ns()
+    let ran: u64 = 0
+    while !(l.app.mode is .Over) && ran < 6000 {
+        let key = [123u32, 124, 126, 6, 0, 49, 8, 125][rng.below(8)]
+        l.app.key(key, true)
+        l.run(3)
+        l.app.key(key, false)
+        ran += 3
+    }
+    l.expect(l.app.mode is .Over, "the game ends")
+    l.run(150)
+    std.sys.Stdio.eprintln("     $ran frames, ${(std.perf.now_ns() - start) / 1000 / (ran + 150)} us each including the GPU, ${l.most} shapes at most")
+    l.expect(l.most < 12_000, "shapes fit the buffer")
+    l.app.key(36, true)
+    l.run(5)
+    l.expect(l.app.mode is .Play && l.app.game.score == 0, "enter starts again")
+    Native.close()
+    if l.failed == 0 { 0 } else { 1 }
+}

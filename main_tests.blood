@@ -1,0 +1,16 @@
+namespace tetris
+
+test "the best score survives a restart, and a broken file counts as none" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        assert load_best("/home/Blood Tetris") == 0
+        save_best("/home/Blood Tetris", 123456)
+        assert load_best("/home/Blood Tetris") == 123456
+        std.sys.write_text("/home/Blood Tetris/best", "oops")?
+        assert load_best("/home/Blood Tetris") == 0
+    }
+}
+
+test "numbers are grouped by thousands" {
+    assert grouped(0) == "0" && grouped(999) == "999"
+    assert grouped(1000) == "1,000" && grouped(1234567) == "1,234,567"
+}

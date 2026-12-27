@@ -1,0 +1,25 @@
+/// The operating system side, implemented in host/host.m: window, Metal, keys and audio output.
+namespace tetris
+
+pub extern service Native {
+    fn open(w: f32, h: f32, hidden: i32) -> i32 = "tt_open";
+    fn poll(mut out: [u32]) -> u32 = "tt_poll";
+    fn size(mut out: [f32]) = "tt_size";
+    fn advances(mut out: [f32]) = "tt_advances";
+    fn fullscreen() = "tt_fullscreen";
+    fn frame(uniforms: [f32], insts: [Inst]) = "tt_frame";
+    fn probe(x: u32, y: u32, w: u32, h: u32, mut out: [f32]) = "tt_probe";
+    fn audio_open() -> i32 = "tt_audio_open";
+    fn sample(id: u32, data: [f32]) = "tt_sample";
+    fn play(id: u32, gain: f32, pan: f32, rate: f32) = "tt_play";
+    fn stem(id: u32, data: [f32]) = "tt_stem";
+    fn music_start() = "tt_music_start";
+    fn levels(gains: [f32], cutoff: f32, master: f32) = "tt_levels";
+    fn music_pos() -> u32 = "tt_music_pos";
+    fn mix_probe(frames: u32, mut out: [f32]) = "tt_mix_probe";
+    fn close() = "tt_close";
+}
+
+pub const EV_CLOSE: u32 = 0x10000
+pub const EV_BLUR: u32 = 0x10001
+pub const KEY_DOWN: u32 = 0x100

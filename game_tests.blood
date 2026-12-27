@@ -1,0 +1,160 @@
+namespace tetris
+
+priv fn with_piece(kind: u64, rot: u64, x: i32, y: i32) -> Game {
+    let g = Game.new(1)
+    g.piece = Piece { kind, rot, x, y }
+    g
+}
+
+priv fn fill_row(mut g: Game, y: i32, gap: i32) {
+    for x in 0..W { if x != gap { g.set(x, y, 1) } }
+}
+
+priv fn finish_clear(mut g: Game) { for _ in 0..40u64 { g.update(0.01) } }
+
+test "each bag of seven holds every piece once" (seed: u64) {
+    let g = Game.new(seed)
+    let seen: Vec<u64> = [g.piece.kind]
+    for i in 0..6u64 { seen.push(g.queue[i]) }
+    seen.sort()
+    for i in 0..7u64 { assert seen[i] == i }
+}
+
+test "four turns bring every piece back" {
+    for kind in 0..7u64 {
+        for dir in [1i32, -1] {
+            let g = with_piece(kind, 0, 4, 10)
+            let start = g.piece
+            for _ in 0..4u64 { assert g.rotate(dir) }
+            assert g.piece == start
+        }
+    }
+}
+
+test "I and O turn like SRS says" {
+    let g = with_piece(0, 0, 4, 10)
+    assert g.rotate(1)
+    for i in 0..4u64 { assert g.piece.cell(i).x == 5 }
+    let o = with_piece(3, 0, 4, 10)
+    assert o.rotate(1)
+    for i in 0..4u64 {
+        let c = o.piece.cell(i)
+        assert c.x >= 4 && c.x <= 5 && c.y >= 10 && c.y <= 11
+    }
+}
+
+test "a vertical I kicks off the wall" {
+    let g = with_piece(0, 1, -1, 10)
+    assert g.fits(g.piece) == false
+    let h = with_piece(0, 3, 0, 10)
+    assert h.fits(h.piece)
+    assert h.rotate(1)
+    for i in 0..4u64 { assert h.piece.cell(i).x >= 0 }
+}
+
+test "a tetris clears four rows and scores 800" {
+    let g = with_piece(0, 1, 8, 10)
+    for y in 0..4i32 { fill_row(mut g, y, 9) }
+    g.set(0, 4, 3)
+    assert g.piece.cell(0).x == 8
+    g.piece = Piece { x: 9, ..g.piece }
+    let dist = (g.piece.y - g.ghost().y).to_u64()
+    g.hard_drop()
+    assert g.phase is .Clearing
+    assert g.score == 800 + dist * 2
+    finish_clear(mut g)
+    assert g.lines == 4 && g.phase is .Falling
+    assert g.at(0, 0) == 3 && g.height() == 1
+}
+
+test "back to back tetrises pay half more, and clears in a row make a combo" {
+    let g = with_piece(0, 1, 9, 10)
+    for y in 0..8i32 { fill_row(mut g, y, 9) }
+    g.set(0, 8, 1)
+    g.hard_drop()
+    finish_clear(mut g)
+    let before = g.score
+    g.piece = Piece { kind: 0, rot: 1, x: 9, y: 10 }
+    let dist = (g.piece.y - g.ghost().y).to_u64()
+    g.hard_drop()
+    assert g.score - before == 1200 + 50 + dist * 2
+}
+
+test "an emptied well is a perfect clear" {
+    let g = with_piece(0, 1, 9, 10)
+    for y in 0..4i32 { fill_row(mut g, y, 9) }
+    g.hard_drop()
+    let perfect = false
+    for e in g.events { if e is .Cleared(c) { perfect = c.perfect } }
+    assert perfect
+}
+
+test "a T turned under an overhang is a T-spin double" {
+    let g = with_piece(5, 1, 4, 1)
+    // Row 0 is open at 4, row 1 at 3..5, and an overhang covers (3, 2).
+    fill_row(mut g, 0, 4)
+    for x in 0..W { if x < 3 || x > 5 { g.set(x, 1, 1) } }
+    g.set(3, 2, 1)
+    g.piece = Piece { kind: 5, rot: 1, x: 4, y: 1 }
+    assert g.fits(g.piece)
+    assert g.rotate(1)
+    assert g.piece.rot == 2 && g.piece.y == 1
+    g.hard_drop()
+    let hit = false
+    for e in g.events { if e is .Cleared(c) { hit = c.rows == 2 && c.spin is .Full && c.points == 1200 } }
+    assert hit
+}
+
+test "hold swaps once a piece" {
+    let g = Game.new(3)
+    let first = g.piece.kind
+    assert g.swap_hold() && g.hold == first
+    assert !g.swap_hold()
+    g.hard_drop()
+    assert g.swap_hold() && g.piece.kind == first
+}
+
+test "a grounded piece locks after half a second, and moving it buys time" {
+    let g = with_piece(3, 0, 4, 0)
+    for _ in 0..45u64 { g.update(0.01) }
+    assert g.at(4, 0) == 0
+    assert g.shift(1)
+    for _ in 0..45u64 { g.update(0.01) }
+    assert g.at(5, 0) == 0
+    for _ in 0..10u64 { g.update(0.01) }
+    assert g.at(5, 0) == 4
+}
+
+test "holding a direction slides to the wall" {
+    let g = with_piece(3, 0, 4, 15)
+    g.press(-1)
+    for _ in 0..40u64 { g.update(0.01) }
+    assert g.piece.x == 0
+}
+
+test "random play keeps the well sound" (seed: u64, mut random: std.Tape) {
+    let g = Game.new(seed)
+    for _ in 0..400u64 {
+        match random.pick(7) {
+            0 => { let _ = g.shift(-1) }
+            1 => { let _ = g.shift(1) }
+            2 => { let _ = g.rotate(1) }
+            3 => { let _ = g.rotate(-1) }
+            4 => { let _ = g.rotate(2) }
+            5 => { let _ = g.swap_hold() }
+            _ => g.hard_drop()
+        }
+        g.update(0.05)
+        if g.phase is .Falling { assert g.fits(g.piece) }
+        if g.phase is .Over { break }
+    }
+    let filled: u64 = 0
+    for c in g.cells { if c != 0 { filled += 1 } }
+    assert filled % 2 == 0
+}
+
+test "pieces that stack to the top end the game" {
+    let g = Game.new(9)
+    for _ in 0..60u64 { g.hard_drop(); finish_clear(mut g) }
+    assert g.phase is .Over
+}

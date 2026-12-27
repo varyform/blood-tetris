@@ -1,0 +1,71 @@
+namespace tetris
+
+/// Where the best score is kept; empty if there is no home folder, which turns saving off.
+priv fn best_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) => "$home/Library/Application Support/Blood Tetris"
+        .None => ""
+    }
+}
+
+/// The saved best score, or 0 if there is none that can be read.
+priv fn load_best(dir: str) -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/best") ?? ""
+    std.num.parse_u64(text.trim()) ?? 0
+}
+
+priv fn save_best(dir: str, best: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    if dir.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/best", "$best\n")?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("tetris: could not save the best score in $dir")
+    }
+}
+
+priv fn play() -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let code = Native.open(1280.0, 860.0, 0)
+    if code != 0 {
+        std.sys.Stdio.eprintln("tetris: could not open the window (step $code)")
+        return 2
+    }
+    if Native.audio_open() != 0 { std.sys.Stdio.eprintln("tetris: no sound output, playing silently") }
+    let advances = Vec.filled<f32>(95, 0.0)
+    Native.advances(mut advances)
+    let canvas = Canvas.new(move advances)
+    let dir = best_dir()
+    let app = App.new(std.perf.now_ns(), load_best(dir))
+    let events = Vec.filled<u32>(256, 0)
+    let size = Vec.filled<f32>(2, 0.0)
+    let u: Vec<f32> = []
+    let last = std.perf.now_ns()
+    while !app.quit {
+        let n = Native.poll(mut events)
+        for i in 0..n.to_u64() {
+            let e = events[i]
+            if e == EV_CLOSE { app.quit = true }
+            else if e == EV_BLUR { app.pause() }
+            else { app.key(e & 0xff, e & KEY_DOWN != 0) }
+        }
+        let now = std.perf.now_ns()
+        let dt = std.f32.min(0.05, (now - last).to_f32() / 1.0e9)
+        last = now
+        app.update(dt)
+        if app.save { app.save = false; save_best(dir, app.best) }
+        Native.size(mut size)
+        draw(app, mut canvas)
+        uniforms(app, size[0], size[1], mut u)
+        Native.frame(u, canvas.insts)
+    }
+    if app.game.score > app.best { save_best(dir, app.game.score) }
+    Native.close()
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native } {
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "--self-test" { run_lab() } else { play() }
+    }
+}

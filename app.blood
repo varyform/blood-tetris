@@ -1,0 +1,334 @@
+/// The program around the rules: menus, keys, and what each game event looks and sounds like.
+namespace tetris
+
+@derive(Copy, Eq)
+pub enum Mode { Title, Play, Paused, Over }
+
+pub struct App {
+    pub game: Game
+    pub fx: Fx
+    pub mode: Mode
+    pub best: u64
+    pub record: bool
+    pub shown_score: u64
+    pub over_t: f32
+    pub beat: f32
+    pub danger: f32
+    /// Where the falling piece is drawn, which trails where it is.
+    pub piece_x: f32
+    pub piece_y: f32
+    pub piece_rot: f32
+    pub queue_slide: f32
+    pub quit: bool
+    pub save: bool
+    pub music: Composer
+    pub music_ready: bool
+    pub sounds: u64
+    pub sound_on: bool
+    pub music_on: bool
+    /// The rules stand still for this long after a big clear.
+    pub freeze: f32
+    priv last: Piece
+}
+
+pub fn App.new(seed: u64, best: u64) -> App {
+    let game = Game.new(seed)
+    let last = game.piece
+    App {
+        game, fx: Fx.new(seed ^ 0x5eed), mode: .Title, best, record: false, shown_score: 0, over_t: 0.0, beat: 0.0, danger: 0.0
+        piece_x: 0.0, piece_y: 0.0, piece_rot: 0.0, queue_slide: 0.0, quit: false, save: false
+        music: Composer.new(), music_ready: false, sounds: 0, sound_on: true, music_on: true, freeze: 0.0, last
+    }
+}
+
+priv fn App.sfx(_a: App, s: Sfx, gain: f32, pan: f32, rate: f32) needs { Native } {
+    Native.play(s.slot(), gain, std.f32.clamp(pan, -0.8, 0.8), rate)
+}
+
+/// Makes a little more of the sound and music each frame, so the window never waits for it.
+pub fn App.prepare(mut a: App) needs { Native } {
+    if a.sounds < SFX.len() {
+        let s = SFX[a.sounds].render()
+        Native.sample(SFX[a.sounds].slot(), s.data)
+        a.sounds += 1
+        return
+    }
+    if a.music_ready { return }
+    let from = std.perf.now_ns()
+    while !a.music.done() && std.perf.now_ns() - from < 5_000_000 { a.music.step() }
+    if a.music.done() {
+        for i in 0..STEMS { Native.stem(i.to_u32(), a.music.stems[i].data) }
+        a.music.stems = []
+        a.music_ready = true
+        Native.music_start()
+    }
+}
+
+priv fn App.start(mut a: App) needs { Native } {
+    if a.game.score > a.best { a.best = a.game.score; a.save = true }
+    let seed = std.perf.now_ns()
+    a.game = Game.new(seed)
+    a.mode = .Play
+    a.record = false
+    a.shown_score = 0
+    a.over_t = 0.0
+    a.fx.hue_to = START_HUE
+    a.fx.popups = []
+    a.fx.row_off = Vec.filled<f32>(40, 0.0)
+    a.snap()
+    a.fx.wave(0.0, 0.0, 1.0, 20.0)
+    a.fx.flash = 0.25
+    a.fx.energy = 0.8
+    a.sfx(.Start, 0.8, 0.0, 1.0)
+    if a.music_ready { Native.music_start() }
+}
+
+/// Puts the drawn piece exactly on the real one, for a piece that has just appeared.
+priv fn App.snap(mut a: App) {
+    a.piece_x = cell_x(a.game.piece.x)
+    a.piece_y = cell_y(a.game.piece.y)
+    a.piece_rot = 0.0
+    a.queue_slide = 1.0
+    a.last = a.game.piece
+}
+
+pub fn App.pause(mut a: App) needs { Native } {
+    if a.mode is .Play {
+        a.mode = .Paused
+        a.game.release_all()
+        a.sfx(.Pause, 0.7, 0.0, 1.0)
+    }
+}
+
+/// Handles one key. The codes are macOS virtual key codes, which name positions, not letters.
+pub fn App.key(mut a: App, code: u32, down: bool) needs { Native } {
+    if a.mode is .Play {
+        match code {
+            123 => { if down { a.game.press(-1) } else { a.game.release(-1) }; return }
+            124 => { if down { a.game.press(1) } else { a.game.release(1) }; return }
+            125 => { a.game.soft = down; return }
+            _ => {}
+        }
+    }
+    if !down { return }
+    match code {
+        46 => a.sound_on = !a.sound_on
+        45 => a.music_on = !a.music_on
+        3 => Native.fullscreen()
+        _ => {}
+    }
+    match a.mode {
+        .Title => if code == 36 || code == 76 || code == 49 { a.start() } else if code == 53 { a.quit = true }
+        .Play => match code {
+            126 | 7 => { let _ = a.game.rotate(1) }
+            6 => { let _ = a.game.rotate(-1) }
+            0 => { let _ = a.game.rotate(2) }
+            49 => a.game.hard_drop()
+            8 | 56 | 60 => { let _ = a.game.swap_hold() }
+            53 | 35 => a.pause()
+            _ => {}
+        }
+        .Paused => match code {
+            53 | 35 | 36 | 76 | 49 => { a.mode = .Play; a.sfx(.Pause, 0.7, 0.0, 1.12) }
+            15 => a.start()
+            _ => {}
+        }
+        .Over => if a.over_t > 0.8 {
+            if code == 36 || code == 76 || code == 49 || code == 15 { a.start() } else if code == 53 { a.mode = .Title }
+        }
+    }
+}
+
+priv fn semitones(n: f32) -> f32 { std.f32.exp2(n / 12.0) }
+
+priv fn App.on_lock(mut a: App, p: Piece, drop: i32) needs { Native } {
+    let col = piece_color(p.kind)
+    let pan = cell_x(p.x) / 7.0
+    let power = std.f32.min(1.0, drop.to_f32() / 14.0)
+    let hard = drop > 0
+    a.sfx(if hard { .Drop } else { .Lock }, 0.55 + 0.35 * power, pan, a.fx.rng.range_f32(0.95, 1.05))
+    for i in 0..4u64 {
+        let q = p.cell(i)
+        a.fx.spots.push(Spot { x: q.x, y: q.y, power: if hard { 0.9 } else { 0.55 } })
+        let under = false
+        let above = false
+        for j in 0..4u64 {
+            let o = p.cell(j)
+            if o.x == q.x && o.y == q.y - 1 { under = true }
+            if o.x == q.x && o.y == q.y + 1 { above = true }
+        }
+        if !under { a.fx.dust_line(cell_x(q.x), cell_y(q.y), col, if hard { 0.3 + power } else { 0.1 }) }
+        if hard && !above {
+            let y = cell_y(q.y)
+            a.fx.trails.push(Trail { x: cell_x(q.x), bottom: y, top: y + drop.to_f32() + 0.5, col })
+        }
+    }
+    if hard {
+        a.fx.shake(0.12 + 0.2 * power)
+        a.fx.drop.v -= 3.0 + 6.0 * power
+        a.fx.tilt_x.v += cell_x(p.x) * 0.06 * (0.4 + power)
+        a.fx.tilt_y.v -= 0.3 * power
+        a.fx.wave(cell_x(p.x), cell_y(p.y), 0.16 + 0.22 * power, 13.0)
+    }
+}
+
+priv fn App.on_clear(mut a: App, k: Clear) needs { Native } {
+    let gold = Rgb { r: 1.0, g: 0.6, b: 0.08 }
+    let violet = piece_color(5)
+    let mid: f32 = 0.0
+    for y in a.game.rows {
+        let wy = cell_y(y)
+        mid += wy
+        let first = piece_color(a.game.at(0, y).to_u64() - 1)
+        a.fx.beams.push(Beam { y: wy, col: first.mix(WHITE, 0.35), seed: a.fx.rng.range_f32(0.0, 9.0) })
+        for x in 0..W { a.fx.shatter(cell_x(x), wy, piece_color(a.game.at(x, y).to_u64() - 1), 0.55 + 0.14 * k.rows.to_f32()) }
+    }
+    if k.rows > 0 {
+        let n = k.rows.to_f32()
+        mid /= n
+        a.fx.wave(0.0, mid, 0.25 + 0.2 * n, 15.0 + n)
+        a.fx.shake(0.16 + 0.12 * n)
+        a.fx.flash += 0.03 * n * n
+        a.fx.aberration += 0.12 * n * n
+        a.fx.energy = std.f32.min(1.5, a.fx.energy + 0.14 * n)
+        a.fx.tilt_y.v += 0.25 * n
+        a.sfx(if k.rows == 1 { .Clear1 } else if k.rows == 2 { .Clear2 } else if k.rows == 3 { .Clear3 } else { .Tetris }, 0.85, 0.0, 1.0)
+    }
+    if k.rows == 4 {
+        a.freeze = 0.07
+        a.fx.wave(0.0, mid, 0.8, 24.0)
+        for i in 0..7u64 { a.fx.burst(-4.5 + i.to_f32() * 1.5, mid, 40, 22.0, piece_color(i)) }
+    }
+
+    let words = match k.spin {
+        .None => ""
+        .Mini => "MINI T-SPIN "
+        .Full => "T-SPIN "
+    }
+    let count = if k.rows == 1 { "SINGLE" } else if k.rows == 2 { "DOUBLE" } else if k.rows == 3 { "TRIPLE" } else if k.rows == 4 { "TETRIS!" } else { "" }
+    if !(k.spin is .None) {
+        a.sfx(.Spin, 0.8, 0.0, 1.0)
+        a.fx.burst(0.0, cell_y(a.game.piece.y), 60, 13.0, violet)
+        a.fx.popup("$words$count", 1.0, violet.mix(WHITE, 0.25))
+    } else if k.rows > 0 {
+        a.fx.popup("$count", if k.rows == 4 { 2.0 } else { 0.95 + 0.15 * k.rows.to_f32() }, if k.rows == 4 { gold } else { accent(a) })
+    }
+    if k.perfect {
+        a.fx.popup("PERFECT CLEAR", 1.15, gold)
+        a.sfx(.Perfect, 0.9, 0.0, 1.0)
+        a.fx.wave(0.0, 0.0, 1.0, 20.0)
+        for i in 0..7u64 { a.fx.burst(0.0, -8.0 + i.to_f32() * 2.5, 60, 26.0, piece_color(i)) }
+    }
+    if k.b2b { a.fx.popup("BACK-TO-BACK", 0.65, gold) }
+    if k.combo > 0 {
+        // Each clear in a row rings one step higher up the minor pentatonic scale.
+        let steps: Vec<f32> = [0.0, 3.0, 5.0, 7.0, 10.0]
+        let i = std.num.min(k.combo - 1, 11)
+        a.sfx(.Combo, 0.7, 0.0, semitones(steps[i % 5] + 12.0 * (i / 5).to_f32()))
+        a.fx.popup("${k.combo} COMBO", 0.7, gold)
+    }
+    if k.points > 0 { a.fx.popup("+${grouped(k.points)}", 0.75, WHITE) }
+}
+
+priv fn App.react(mut a: App, e: Event) needs { Native } {
+    let pan = cell_x(a.game.piece.x) / 7.0
+    match e {
+        .Moved(dx) => {
+            a.sfx(.Move, 0.5, pan, a.fx.rng.range_f32(0.96, 1.04))
+            a.fx.tilt_x.v += dx.to_f32() * 0.07
+        }
+        .Rotated { dir, spin } => {
+            a.piece_rot = dir.to_f32() * std.f32.HALF_PI
+            a.sfx(.Rotate, 0.55, pan, if dir > 0 { 1.0 } else { 0.89 })
+            a.fx.tilt_x.v -= dir.to_f32() * 0.05
+            if !(spin is .None) {
+                a.fx.burst(cell_x(a.game.piece.x), cell_y(a.game.piece.y), 24, 8.0, piece_color(5))
+                a.sfx(.Combo, 0.4, pan, 1.5)
+            }
+        }
+        .Blocked => a.sfx(.Blocked, 0.5, pan, 1.0)
+        .SoftStep => a.sfx(.Step, 0.6, pan, 1.0)
+        .Landed => a.sfx(.Land, 0.5, pan, 1.0)
+        .Locked { piece, drop } => a.on_lock(piece, drop)
+        .Held => {
+            a.sfx(.Hold, 0.7, -0.5, 1.0)
+            a.fx.burst(LEFT_X, 7.5, 24, 6.0, piece_color(a.game.hold))
+        }
+        .Cleared(k) => a.on_clear(k)
+        .Collapsed => a.fx.rows_fall(a.game.rows)
+        .LevelUp(level) => {
+            a.fx.hue_to += 0.13
+            a.fx.popup("LEVEL $level", 1.5, accent(a))
+            a.fx.wave(0.0, 0.0, 0.7, 20.0)
+            a.fx.energy = std.f32.min(1.5, a.fx.energy + 0.4)
+            a.sfx(.Level, 0.8, 0.0, 1.0)
+        }
+        .Over => {
+            a.mode = .Over
+            a.over_t = 0.0
+            a.record = a.game.score > a.best
+            if a.record { a.best = a.game.score; a.save = true }
+            a.fx.shake(0.8)
+            a.fx.aberration += 1.0
+            a.fx.wave(0.0, 6.0, 1.0, 14.0)
+            a.sfx(.Over, 0.9, 0.0, 1.0)
+        }
+    }
+}
+
+/// Moves everything on by `dt` seconds.
+pub fn App.update(mut a: App, dt: f32) needs { Native } {
+    a.prepare()
+    let beat_len = EIGHTH * 2
+    let phase = if a.music_ready {
+        (Native.music_pos().to_u64() % beat_len).to_f32() / beat_len.to_f32()
+    } else {
+        std.f32.fract(a.fx.time * 2.2)
+    }
+    a.beat = std.f32.pow(1.0 - phase, 3.0)
+
+    if a.mode is .Play {
+        if a.freeze > 0.0 { a.freeze -= dt } else { a.game.update(dt) }
+        let events = std.mem.take(mut a.game.events)
+        for e in events { a.react(e) }
+    }
+    if a.mode is .Over { a.over_t += dt }
+
+    let p = a.game.piece
+    if p.kind != a.last.kind || p.y > a.last.y + 2 { a.snap() }
+    a.last = p
+    a.piece_x = ease(a.piece_x, cell_x(p.x), 38.0, dt)
+    a.piece_y = ease(a.piece_y, cell_y(p.y), 34.0, dt)
+    a.piece_rot = ease(a.piece_rot, 0.0, 26.0, dt)
+    a.queue_slide = ease(a.queue_slide, 0.0, 14.0, dt)
+
+    if a.shown_score < a.game.score { a.shown_score += (a.game.score - a.shown_score) / 8 + 1 }
+    let high = a.game.height().to_f32()
+    a.danger = ease(a.danger, std.f32.clamp((high - 13.0) / 5.0, 0.0, 1.0), 3.0, dt)
+
+    let base = match a.mode {
+        .Title => 0.35
+        .Play => 0.2 + std.f32.min(0.6, a.game.level.to_f32() * 0.05) + 0.25 * a.danger
+        .Paused => 0.1
+        .Over => 0.05
+    }
+    if !(a.mode is .Paused) { a.fx.update(dt, a.beat, base) } else { a.fx.time += dt }
+    a.mix_music()
+}
+
+/// The arrangement follows the game: the arpeggio comes up with the energy, a pause muffles it all.
+priv fn App.mix_music(a: App) needs { Native } {
+    let gains: Vec<f32> = match a.mode {
+        .Title => [0.0, 0.75, 0.9, 0.0]
+        .Over => [0.0, 0.75, 0.3, 0.0]
+        _ => [0.75, 0.78, 0.35 + 0.6 * std.f32.min(1.0, a.fx.energy), 0.9]
+    }
+    if !a.music_on { for g in mut gains { g = 0.0 } }
+    let cutoff = match a.mode {
+        .Title => 6000.0
+        .Play => 18_000.0
+        .Paused => 420.0
+        .Over => 900.0
+    }
+    Native.levels(gains, cutoff, if a.sound_on { 0.8 } else { 0.0 })
+}

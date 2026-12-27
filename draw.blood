@@ -1,0 +1,330 @@
+/// Builds a frame: turns the game, the effects and the menus into shapes and shader uniforms.
+namespace tetris
+
+const RIGHT_X: f32 = 8.15
+const LEFT_X: f32 = -8.15
+
+/// "TETRIS", five rows of three dots a letter, the top row first.
+const TITLE: [u8; 30] = [
+    7, 2, 2, 2, 2,
+    7, 4, 6, 4, 7,
+    7, 2, 2, 2, 2,
+    6, 5, 6, 5, 5,
+    7, 2, 2, 2, 7,
+    3, 4, 2, 1, 6,
+]
+const TITLE_KINDS: [u64; 6] = [6, 2, 3, 4, 0, 5]
+
+/// Pixels per unit, so that the well and its panels fit any window.
+pub fn view_scale(w: f32, h: f32) -> f32 { std.f32.min(h / 24.2, w / 25.0) }
+
+priv fn accent(a: App) -> Rgb {
+    let h = a.fx.hue
+    Rgb {
+        r: 0.5 + 0.5 * std.f32.cos(std.f32.TAU * h)
+        g: 0.5 + 0.5 * std.f32.cos(std.f32.TAU * (h + 0.33))
+        b: 0.5 + 0.5 * std.f32.cos(std.f32.TAU * (h + 0.67))
+    }
+}
+
+/// A piece centred on a point, for the panels.
+priv fn small_piece(mut c: Canvas, kind: u64, x: f32, y: f32, size: f32, a: f32, light: f32) {
+    let p = Piece { kind, rot: 0, x: 0, y: 0 }
+    let cx = if kind == 0 || kind == 3 { 0.5 } else { 0.0 }
+    let cy = if kind == 0 { 0.0 } else { 0.5 }
+    for i in 0..4u64 {
+        let q = p.cell(i)
+        c.block(x + (q.x.to_f32() - cx) * size, y + (q.y.to_f32() - cy) * size, size, 0.0, piece_color(kind), a, light, 0.0)
+    }
+}
+
+priv fn draw_drifters(a: App, mut c: Canvas) {
+    let alpha = if a.mode is .Title { 0.16 } else { 0.07 }
+    for d in a.fx.drifters {
+        let p = Piece { kind: d.kind, rot: 0, x: 0, y: 0 }
+        let (sn, cs) = std.f32.sin_cos(d.rot)
+        let col = piece_color(d.kind)
+        for i in 0..4u64 {
+            let q = p.cell(i)
+            let x = q.x.to_f32() * d.size
+            let y = q.y.to_f32() * d.size
+            c.put(Inst {
+                x: d.x + cs * x - sn * y, y: d.y + sn * x + cs * y, hw: d.size * 0.46, hh: d.size * 0.46
+                r: col.r, g: col.g, b: col.b, a: alpha, kind: GHOST, rot: d.rot, depth: -3.0
+            })
+        }
+    }
+}
+
+priv fn draw_particles(a: App, mut c: Canvas) {
+    for p in a.fx.particles {
+        let left = 1.0 - p.age / p.life
+        let fade = std.f32.min(1.0, left * 2.5) * std.f32.min(1.0, p.age * 12.0 + 0.3)
+        if p.kind == SPARK {
+            // Sparks stretch along the way they fly.
+            let speed = std.f32.hypot(p.vx, p.vy)
+            c.put(Inst {
+                x: p.x, y: p.y, hw: 0.06 + speed * 0.028, hh: p.size * 1.6, r: p.col.r, g: p.col.g, b: p.col.b, a: fade
+                kind: SPARK, rot: std.f32.atan2(p.vy, p.vx)
+            })
+        } else if p.kind == BLOCK {
+            c.block(p.x, p.y, p.size * (0.4 + 0.6 * left), p.rot, p.col, fade, 1.5, 0.0)
+        } else {
+            c.shape(GLOW, p.x, p.y, p.size * 2.2, p.size * 2.2, p.col, fade)
+        }
+    }
+}
+
+priv fn draw_well(a: App, mut c: Canvas) {
+    let g = a.game
+    let tint = accent(a)
+    let sink = a.fx.drop.x
+    c.panel(0.0, sink, 5.15, 10.15, tint, 0.9, 1.4 + a.beat * 0.8 * a.fx.energy)
+    c.shape(GRID, 0.0, sink, 5.0, 10.0, tint, 1.0)
+
+    let clearing = g.phase is .Clearing
+    let over = a.mode is .Over
+    for y in 0..22i32 {
+        let off = a.fx.row_off[y.to_u64()]
+        let gone = clearing && g.rows.contains(y)
+        for x in 0..W {
+            let v = g.at(x, y)
+            if v == 0 { continue }
+            let col = piece_color(v.to_u64() - 1)
+            let light: f32 = 1.0
+            let flash: f32 = 0.0
+            let size: f32 = 1.0
+            let rot: f32 = 0.0
+            if gone {
+                // Full rows burn up from the middle outwards.
+                let from = std.f32.abs(x.to_f32() - 4.5) / 4.5 * 0.45
+                let t = std.f32.clamp((g.clear_t / CLEAR_TIME - from) / 0.5, 0.0, 1.0)
+                flash = std.f32.min(1.0, g.clear_t * 14.0)
+                size = 1.0 - t * t
+                rot = t * 1.2
+                if size < 0.03 { continue }
+            }
+            if over {
+                let t = std.f32.clamp(a.over_t * 1.6 - y.to_f32() * 0.07, 0.0, 1.0)
+                col = col.mix(piece_color(7), t)
+                flash = if t > 0.0 && t < 1.0 { 0.5 * std.f32.sin(t * std.f32.PI) } else { 0.0 }
+            }
+            for s in a.fx.spots {
+                if s.x == x && s.y == y { flash = std.f32.max(flash, s.power * std.f32.pow(1.0 - s.age / 0.4, 3.0)) }
+            }
+            c.block(cell_x(x), cell_y(y) + off + sink, size, rot, col, 1.0, light, flash)
+        }
+    }
+
+    if g.phase is .Falling && !over {
+        let col = piece_color(g.piece.kind)
+        let ghost = g.ghost()
+        if ghost.y != g.piece.y {
+            for i in 0..4u64 {
+                let q = ghost.cell(i)
+                if q.y < 21 { c.shape(GHOST, cell_x(q.x), cell_y(q.y) + sink, 0.45, 0.45, col.times(1.3), 0.75) }
+            }
+        }
+        // The piece itself is drawn on its way to where the rules already have it.
+        let (sn, cs) = std.f32.sin_cos(a.piece_rot)
+        let warn = if g.grounded { g.lock_t * 0.5 } else { 0.0 }
+        let flat = Piece { x: 0, y: 0, ..g.piece }
+        for i in 0..4u64 {
+            let q = flat.cell(i)
+            let x = q.x.to_f32()
+            let y = q.y.to_f32()
+            c.block(a.piece_x + cs * x - sn * y, a.piece_y + sn * x + cs * y + sink, 1.0, a.piece_rot, col, 1.0, 1.45, warn)
+        }
+    }
+
+    for t in a.fx.trails {
+        let left = 1.0 - t.age / 0.38
+        c.put(Inst {
+            x: t.x, y: (t.top + t.bottom) * 0.5, hw: 0.5 * (0.4 + 0.6 * left), hh: std.f32.max(0.1, (t.top - t.bottom) * 0.5)
+            r: t.col.r, g: t.col.g, b: t.col.b, a: left * left * 1.6, kind: TRAIL, p: t.x
+        })
+    }
+    for b in a.fx.beams {
+        let t = b.age / 0.6
+        let col = b.col
+        c.put(Inst {
+            x: 0.0, y: b.y, hw: 5.0 + 14.0 * std.f32.sqrt(t), hh: 0.9 * (1.0 - t) + 0.05, r: col.r, g: col.g, b: col.b
+            a: (1.0 - t) * (1.0 - t) * 1.8, kind: BEAM, p: b.seed
+        })
+    }
+}
+
+priv fn stat(mut c: Canvas, label: str, value: str, y: f32, tint: Rgb) {
+    c.text(label, LEFT_X - 2.0, y + 1.15, 0.52, 0.0, SOFT, 0.9)
+    // Long numbers shrink to stay inside the panel.
+    let size = std.f32.min(1.05, 4.1 / c.text_width(value, 1.0))
+    c.text(value, LEFT_X - 2.0, y, size, 0.0, WHITE.mix(tint, 0.2).times(1.25), 1.0)
+}
+
+priv fn draw_panels(a: App, mut c: Canvas) {
+    let g = a.game
+    let tint = accent(a)
+    c.panel(LEFT_X, 7.9, 2.45, 2.25, tint, 0.85, 0.7)
+    c.text("HOLD", LEFT_X - 2.0, 9.25, 0.52, 0.0, SOFT, 0.9)
+    if g.hold != NO_PIECE {
+        small_piece(mut c, g.hold, LEFT_X, 7.5, 0.92, if g.hold_used { 0.35 } else { 1.0 }, if g.hold_used { 0.5 } else { 1.2 })
+    }
+
+    c.panel(LEFT_X, -1.55, 2.45, 6.45, tint, 0.85, 0.7)
+    stat(mut c, "SCORE", grouped(a.shown_score), 2.9, tint)
+    stat(mut c, "BEST", grouped(if a.best > g.score { a.best } else { g.score }), 0.55, tint)
+    stat(mut c, "LEVEL", "${g.level}", -1.8, tint)
+    stat(mut c, "LINES", "${g.lines}", -4.15, tint)
+    // Progress to the next level.
+    let done = (g.lines % 10).to_f32() / 10.0
+    c.shape(FILL, LEFT_X, -6.4, 2.0, 0.07, SOFT.times(0.25), 0.8)
+    if done > 0.0 { c.shape(FILL, LEFT_X - 2.0 + 2.0 * done, -6.4, 2.0 * done, 0.07, tint.mix(WHITE, 0.3).times(2.0), 1.0) }
+
+    c.panel(RIGHT_X, 2.65, 2.45, 7.5, tint, 0.85, 0.7)
+    c.text("NEXT", RIGHT_X - 2.0, 9.25, 0.52, 0.0, SOFT, 0.9)
+    for i in 0..5u64 {
+        let first = i == 0
+        let y = 7.3 - i.to_f32() * 2.65 - a.queue_slide * 2.65
+        small_piece(mut c, g.queue[i], RIGHT_X, y, if first { 0.95 } else { 0.76 }, if i == 4 { 0.6 * (1.0 - a.queue_slide) } else { 1.0 - i.to_f32() * 0.1 }, if first { 1.3 } else { 0.9 })
+    }
+    if g.combo > 1 {
+        c.text("${g.combo - 1}x COMBO", RIGHT_X, -7.0, 0.8, 0.5, Rgb { r: 1.0, g: 0.6, b: 0.1 }.times(1.4 + a.beat), 1.0)
+    }
+    if g.b2b { c.text("BACK-TO-BACK", RIGHT_X, -8.2, 0.52, 0.5, tint.mix(WHITE, 0.4).times(1.3), 0.9) }
+}
+
+priv fn draw_popups(a: App, mut c: Canvas) {
+    for p in a.fx.popups {
+        let grow = 1.0 - std.f32.exp(0.0 - p.age * 16.0)
+        let over = 1.0 + 0.35 * std.f32.exp(0.0 - p.age * 9.0) * std.f32.sin(p.age * 26.0)
+        let fade = std.f32.clamp((1.7 - p.age) * 2.2, 0.0, 1.0)
+        // A dark copy underneath keeps the words readable over bright blocks.
+        let size = p.size * grow * over
+        c.text(p.text, 0.05, 1.45 + p.y, size, 0.5, WHITE.times(0.0), fade * 0.6)
+        c.text(p.text, 0.0, 1.5 + p.y, size, 0.5, p.col.mix(WHITE, 0.35).times(2.2 + 2.0 * std.f32.exp(0.0 - p.age * 6.0)), fade)
+    }
+}
+
+priv fn draw_keys(mut c: Canvas, y: f32) {
+    let keys = ["LEFT  RIGHT", "UP  X   /   Z", "A", "DOWN", "SPACE", "C  SHIFT", "ESC  P", "M   /   N", "F"]
+    let what = ["move", "turn right / left", "turn around", "fall faster", "drop", "hold", "pause", "sound / music", "full screen"]
+    for i in 0..keys.len() {
+        let line = y - i.to_f32() * 0.82
+        c.text(keys[i], -0.5, line, 0.5, 1.0, WHITE.times(1.0), 0.85)
+        c.text(what[i], 0.5, line, 0.5, 0.0, SOFT, 0.95)
+    }
+}
+
+priv fn draw_title(a: App, mut c: Canvas) {
+    for l in 0..6u64 {
+        for row in 0..5u64 {
+            let bits = TITLE[l * 5 + row].to_u64()
+            for col in 0..3u64 {
+                if (bits >> (2 - col)) % 2 == 0 { continue }
+                let n = (l * 4 + col).to_f32()
+                let x = (n - 11.0) * 0.95
+                // Letters drop in one after the other, then ride a slow wave.
+                let t = std.f32.max(0.0, a.fx.time - 0.15 - n * 0.035 - (4 - row).to_f32() * 0.05)
+                let fall = 16.0 * std.f32.exp(0.0 - t * 5.0)
+                let wave = std.f32.sin(a.fx.time * 1.6 + n * 0.32) * 0.22
+                let y = 7.6 - row.to_f32() * 0.95 + wave + fall
+                let glint = std.f32.max(0.0, std.f32.sin(a.fx.time * 1.6 + n * 0.32 - 1.2))
+                c.block(x, y, 0.95, 0.0, piece_color(TITLE_KINDS[l]), 1.0, 1.15 + 0.5 * glint + 0.35 * a.beat, 0.0)
+            }
+        }
+    }
+    let blink = 0.65 + 0.35 * std.f32.sin(a.fx.time * 3.2)
+    c.text("PRESS ENTER", 0.0, 0.6, 1.25, 0.5, WHITE.times(1.1 + blink), 0.35 + 0.65 * blink)
+    if a.best > 0 { c.text("BEST ${grouped(a.best)}", 0.0, -0.75, 0.62, 0.5, accent(a).mix(WHITE, 0.4), 0.95) }
+    c.panel(0.0, -6.0, 6.6, 4.4, accent(a), 0.8, 0.5)
+    draw_keys(mut c, -2.85)
+}
+
+pub fn draw(a: App, mut c: Canvas) {
+    c.insts.clear()
+    c.depth = 0.0
+    draw_drifters(a, mut c)
+    if a.mode is .Title {
+        draw_particles(a, mut c)
+        draw_title(a, mut c)
+        return
+    }
+    draw_well(a, mut c)
+    draw_panels(a, mut c)
+    for w in a.fx.waves {
+        let t = w.age / 1.3
+        let r = w.age * w.speed + 0.5
+        c.shape(RING, w.x, w.y, r, r, accent(a).mix(WHITE, 0.5), (1.0 - t) * (1.0 - t) * 0.22 * w.power)
+    }
+    draw_particles(a, mut c)
+    draw_popups(a, mut c)
+
+    if a.mode is .Paused {
+        c.shape(FILL, 0.0, 0.0, 60.0, 60.0, WHITE.times(0.0), 0.5)
+        c.panel(0.0, -0.6, 7.2, 7.4, accent(a), 0.95, 1.2)
+        c.text("PAUSED", 0.0, 4.4, 1.7, 0.5, WHITE.times(1.7), 1.0)
+        draw_keys(mut c, 2.6)
+        c.text("ENTER  resume      R  restart", 0.0, -6.6, 0.6, 0.5, accent(a).mix(WHITE, 0.6), 1.0)
+    }
+    if a.mode is .Over && a.over_t > 1.0 {
+        let t = std.f32.min(1.0, (a.over_t - 1.0) * 3.0)
+        c.shape(FILL, 0.0, 0.0, 60.0, 60.0, WHITE.times(0.0), 0.45 * t)
+        c.panel(0.0, 0.0, 6.4 * (0.8 + 0.2 * t), 4.3 * t, Rgb { r: 1.0, g: 0.12, b: 0.2 }, 0.95, 1.4 * t)
+        c.text("GAME OVER", 0.0, 2.3, 1.5, 0.5, Rgb { r: 1.0, g: 0.25, b: 0.3 }.times(2.2), t)
+        c.text(grouped(a.game.score), 0.0, 0.1, 1.8, 0.5, WHITE.times(1.6), t)
+        let line = if a.record { "NEW BEST!" } else { "BEST ${grouped(a.best)}" }
+        let gold = Rgb { r: 1.0, g: 0.62, b: 0.1 }.times(1.6 + a.beat)
+        c.text(line, 0.0, -1.3, 0.7, 0.5, if a.record { gold } else { SOFT }, t)
+        c.text("ENTER  play again", 0.0, -3.1, 0.65, 0.5, accent(a).mix(WHITE, 0.6), t)
+    }
+}
+
+/// Fills the 48 floats of `Uniforms` in host/shaders.metal.inc.
+pub fn uniforms(a: App, w: f32, h: f32, mut out: Vec<f32>) {
+    let f = a.fx
+    let t = f.time * 21.0
+    let s = f.trauma * f.trauma
+    let title = a.mode is .Title
+    let sway: f32 = if title { 2.0 } else { 1.0 }
+    let light = piece_color(a.game.piece.kind)
+    let playing = a.mode is .Play && a.game.phase is .Falling
+    out.clear()
+    out.push(w)
+    out.push(h)
+    out.push(f.time)
+    out.push(view_scale(w, h))
+    out.push(s * 0.75 * (std.f32.sin(t * 1.7) + std.f32.sin(t * 2.9 + 1.0)))
+    out.push(s * 0.75 * (std.f32.sin(t * 2.3 + 2.0) + std.f32.sin(t * 3.1 + 4.0)))
+    out.push(s * 0.025 * std.f32.sin(t * 1.9 + 3.0))
+    out.push(a.beat)
+
+    out.push(f.tilt_x.x + 0.035 * sway * std.f32.sin(f.time * 0.50))
+    out.push(f.tilt_y.x + 0.028 * sway * std.f32.sin(f.time * 0.37 + 1.0))
+    out.push(f.hue)
+    out.push(std.f32.min(f.energy, 1.5))
+    out.push(f.flash)
+    out.push(f.aberration)
+    out.push(std.f32.min(1.0, f.time * 1.5))
+    out.push(if a.mode is .Play { a.danger } else { 0.0 })
+
+    out.push(a.piece_x)
+    out.push(a.piece_y)
+    out.push(if playing { 1.0 } else { 0.0 })
+    out.push(f.travel)
+    out.push(light.r)
+    out.push(light.g)
+    out.push(light.b)
+    out.push(1.0)
+    for i in 0..6u64 {
+        if i < f.waves.len() {
+            let v = f.waves[i]
+            let left = 1.0 - v.age / 1.3
+            out.push(v.x)
+            out.push(v.y)
+            out.push(v.age * v.speed)
+            out.push(left * left * v.power)
+        } else {
+            for _ in 0..4u64 { out.push(0.0) }
+        }
+    }
+}

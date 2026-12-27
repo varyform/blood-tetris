@@ -1,0 +1,38 @@
+namespace tetris
+
+priv fn peak(s: Sound) -> f32 {
+    let top: f32 = 0.0
+    for x in s.data { top = std.f32.max(top, std.f32.abs(x)) }
+    top
+}
+
+test "every effect is audible, finite, unclipped and ends in silence" {
+    for k in SFX {
+        let s = k.render()
+        for x in s.data { assert std.f32.is_finite(x) }
+        let p = peak(s)
+        assert p > 0.03 && p < 1.6
+        let n = s.data.len()
+        assert std.f32.abs(s.data[n - 1]) < 0.02 && std.f32.abs(s.data[n - 2]) < 0.02
+    }
+}
+
+test "both halves of the tune fill their bars" {
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < 200 {
+        let (_, len) = lead_note(i)
+        if len == SLOTS { break }
+        sum += len
+        i += 1
+    }
+    assert sum == SLOTS
+}
+
+test "a sine comes out at the pitch it was asked for" {
+    let s = Sound.silent(1.0)
+    s.tone(Tone { dur: 1.0, hz: 441.0, gain: 1.0 })
+    let ups: u64 = 0
+    for i in 1..s.frames() { if s.data[i * 2 - 2] <= 0.0 && s.data[i * 2] > 0.0 { ups += 1 } }
+    assert ups >= 440 && ups <= 442
+}

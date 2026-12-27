@@ -1,0 +1,478 @@
+/// The rules: a 10x40 well (20 rows visible), SRS rotation with kicks, 7-bag, hold, lock delay,
+/// T-spins, back-to-back, combos and perfect clears. Pure: no clock, no drawing, no sound.
+namespace tetris
+
+pub const W: i32 = 10
+pub const H: i32 = 40
+pub const VISIBLE: i32 = 20
+pub const NO_PIECE: u64 = 7
+
+const LOCK_DELAY: f32 = 0.5
+const MAX_RESETS: u64 = 15
+const DAS: f32 = 0.15
+const ARR: f32 = 0.028
+pub const CLEAR_TIME: f32 = 0.36
+
+/// Four (x, y) cells around the rotation centre, y up, in the order I J L O S T Z.
+const CELLS: [i32; 56] = [
+    -1, 0, 0, 0, 1, 0, 2, 0,
+    -1, 1, -1, 0, 0, 0, 1, 0,
+    1, 1, -1, 0, 0, 0, 1, 0,
+    0, 0, 1, 0, 0, 1, 1, 1,
+    -1, 0, 0, 0, 0, 1, 1, 1,
+    -1, 0, 0, 0, 1, 0, 0, 1,
+    -1, 1, 0, 1, 0, 0, 1, 0,
+]
+
+/// SRS offsets: five (x, y) pairs for each of the four orientations. A kick is `from - to`.
+const OFF_JLSTZ: [i32; 40] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 0, 1, -1, 0, 2, 1, 2,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, -1, 0, -1, -1, 0, 2, -1, 2,
+]
+const OFF_I: [i32; 40] = [
+    0, 0, -1, 0, 2, 0, -1, 0, 2, 0,
+    -1, 0, 0, 0, 0, 0, 0, 1, 0, -2,
+    -1, 1, 1, 1, -2, 1, 1, 0, -2, 0,
+    0, 1, 0, 1, 0, 1, 0, -1, 0, 2,
+]
+const OFF_O: [i32; 40] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, -1, 0, -1, 0, -1, 0, -1, 0, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, 0, -1, 0, -1, 0, -1, 0, -1, 0,
+]
+
+@derive(Copy, Eq)
+pub struct Cell { pub x: i32, pub y: i32 }
+
+@derive(Copy, Eq)
+pub struct Piece { pub kind: u64, pub rot: u64, pub x: i32, pub y: i32 }
+
+@derive(Copy, Eq)
+pub enum Spin { None, Mini, Full }
+
+@derive(Copy, Eq)
+pub enum Phase { Falling, Clearing, Over }
+
+/// One finished line clear.
+@derive(Copy, Eq)
+pub struct Clear {
+    pub rows: u64
+    pub spin: Spin
+    pub b2b: bool
+    pub combo: u64
+    pub points: u64
+    pub perfect: bool
+}
+
+/// What happened during an update, for the effects and the sound.
+@derive(Copy, Eq)
+pub enum Event {
+    Moved { dx: i32 }
+    Rotated { dir: i32, spin: Spin }
+    Blocked
+    SoftStep
+    Landed
+    Locked { piece: Piece, drop: i32 }
+    Held
+    Cleared { clear: Clear }
+    Collapsed
+    LevelUp { level: u64 }
+    Over
+}
+
+pub struct Game {
+    pub cells: Vec<u8>
+    pub piece: Piece
+    pub hold: u64
+    pub hold_used: bool
+    pub queue: Vec<u64>
+    pub phase: Phase
+    pub score: u64
+    pub lines: u64
+    pub level: u64
+    pub combo: u64
+    pub b2b: bool
+    pub rows: Vec<i32>
+    pub clear_t: f32
+    pub events: Vec<Event>
+    pub left: bool
+    pub right: bool
+    pub soft: bool
+    pub grounded: bool
+    pub lock_t: f32
+    priv rng: std.rand.Rng
+    priv dir: i32
+    priv das_t: f32
+    priv fall: f32
+    priv resets: u64
+    priv lowest: i32
+    priv spun: bool
+    priv kick: u64
+}
+
+/// Cell `i` (0..4) of a piece, in well coordinates.
+pub fn Piece.cell(p: Piece, i: u64) -> Cell {
+    let k = p.kind * 8 + i * 2
+    let x = CELLS[k]
+    let y = CELLS[k + 1]
+    for _ in 0..p.rot {
+        let t = x
+        x = y
+        y = 0 - t
+    }
+    Cell { x: p.x + x, y: p.y + y }
+}
+
+priv fn offset(kind: u64, rot: u64, i: u64) -> Cell {
+    let k = rot * 10 + i * 2
+    if kind == 0 { return Cell { x: OFF_I[k], y: OFF_I[k + 1] } }
+    if kind == 3 { return Cell { x: OFF_O[k], y: OFF_O[k + 1] } }
+    Cell { x: OFF_JLSTZ[k], y: OFF_JLSTZ[k + 1] }
+}
+
+pub fn Game.new(seed: u64) -> Game {
+    let g = Game {
+        cells: Vec.filled<u8>(400, 0)
+        piece: Piece { kind: 0, rot: 0, x: 4, y: 20 }
+        hold: NO_PIECE
+        hold_used: false
+        queue: []
+        phase: .Falling
+        score: 0
+        lines: 0
+        level: 1
+        combo: 0
+        b2b: false
+        rows: []
+        clear_t: 0.0
+        events: []
+        left: false
+        right: false
+        soft: false
+        grounded: false
+        lock_t: 0.0
+        rng: std.rand.seeded(seed)
+        dir: 0
+        das_t: 0.0
+        fall: 0.0
+        resets: 0
+        lowest: 20
+        spun: false
+        kick: 0
+    }
+    g.refill()
+    g.spawn_next()
+    g
+}
+
+pub fn Game.at(g: Game, x: i32, y: i32) -> u8 {
+    if x < 0 || x >= W || y < 0 || y >= H { return 0 }
+    g.cells[(y * W + x).to_u64()]
+}
+
+pub fn Game.set(mut g: Game, x: i32, y: i32, v: u8) {
+    if x < 0 || x >= W || y < 0 || y >= H { return }
+    g.cells[(y * W + x).to_u64()] = v
+}
+
+priv fn Game.solid(g: Game, x: i32, y: i32) -> bool {
+    if x < 0 || x >= W || y < 0 { return true }
+    y < H && g.at(x, y) != 0
+}
+
+pub fn Game.fits(g: Game, p: Piece) -> bool {
+    for i in 0..4u64 {
+        let c = p.cell(i)
+        if g.solid(c.x, c.y) { return false }
+    }
+    true
+}
+
+priv fn Game.refill(mut g: Game) {
+    while g.queue.len() < 7 {
+        let bag: Vec<u64> = [0, 1, 2, 3, 4, 5, 6]
+        while !bag.is_empty() {
+            let i = g.rng.below(bag.len())
+            g.queue.push(bag.remove(i) ?? 0)
+        }
+    }
+}
+
+priv fn Game.spawn_next(mut g: Game) {
+    let kind = g.queue.remove(0) ?? 0
+    g.refill()
+    g.spawn(kind)
+}
+
+priv fn Game.spawn(mut g: Game, kind: u64) {
+    g.piece = Piece { kind, rot: 0, x: 4, y: VISIBLE }
+    g.fall = 0.0
+    g.lock_t = 0.0
+    g.resets = 0
+    g.spun = false
+    g.lowest = VISIBLE
+    g.grounded = false
+    g.phase = .Falling
+    if !g.fits(g.piece) {
+        g.phase = .Over
+        g.events.push(.Over)
+        return
+    }
+    let below = Piece { y: g.piece.y - 1, ..g.piece }
+    if g.fits(below) { g.piece = below; g.lowest = below.y }
+}
+
+/// Where the piece would land.
+pub fn Game.ghost(g: Game) -> Piece {
+    let p = g.piece
+    loop {
+        let q = Piece { y: p.y - 1, ..p }
+        if !g.fits(q) { break p }
+        p = q
+    }
+}
+
+/// Moving or turning a grounded piece restarts the lock timer, a limited number of times.
+priv fn Game.touched(mut g: Game) {
+    if g.resets < MAX_RESETS {
+        if g.lock_t > 0.0 { g.resets += 1 }
+        g.lock_t = 0.0
+    }
+}
+
+pub fn Game.shift(mut g: Game, dx: i32) -> bool {
+    if !(g.phase is .Falling) { return false }
+    let q = Piece { x: g.piece.x + dx, ..g.piece }
+    if !g.fits(q) { return false }
+    g.piece = q
+    g.spun = false
+    g.touched()
+    g.events.push(.Moved(dx))
+    true
+}
+
+/// Turns by `dir` quarter turns: 1 clockwise, -1 counter-clockwise, 2 half.
+pub fn Game.rotate(mut g: Game, dir: i32) -> bool {
+    if !(g.phase is .Falling) { return false }
+    let from = g.piece
+    let to = (from.rot + (dir + 4).to_u64()) % 4
+    for i in 0..5u64 {
+        let a = offset(from.kind, from.rot, i)
+        let b = offset(from.kind, to, i)
+        let q = Piece { rot: to, x: from.x + a.x - b.x, y: from.y + a.y - b.y, ..from }
+        if g.fits(q) {
+            g.piece = q
+            g.spun = true
+            g.kick = i
+            g.touched()
+            let spin = g.spin()
+            g.events.push(.Rotated { dir, spin })
+            return true
+        }
+    }
+    g.events.push(.Blocked)
+    false
+}
+
+/// The three-corner rule. The two corners the T points at decide between mini and full.
+priv fn Game.spin(g: Game) -> Spin {
+    let p = g.piece
+    if p.kind != 5 || !g.spun { return .None }
+    let a = g.solid(p.x - 1, p.y + 1)
+    let b = g.solid(p.x + 1, p.y + 1)
+    let c = g.solid(p.x + 1, p.y - 1)
+    let d = g.solid(p.x - 1, p.y - 1)
+    let n: u64 = 0
+    if a { n += 1 }
+    if b { n += 1 }
+    if c { n += 1 }
+    if d { n += 1 }
+    if n < 3 { return .None }
+    let front = if p.rot == 0 { a && b } else if p.rot == 1 { b && c } else if p.rot == 2 { c && d } else { d && a }
+    if front || g.kick == 4 { .Full } else { .Mini }
+}
+
+pub fn Game.hard_drop(mut g: Game) {
+    if !(g.phase is .Falling) { return }
+    let to = g.ghost()
+    let drop = g.piece.y - to.y
+    if drop > 0 { g.spun = false }
+    g.piece = to
+    g.score += drop.to_u64() * 2
+    g.lock(drop)
+}
+
+pub fn Game.swap_hold(mut g: Game) -> bool {
+    if !(g.phase is .Falling) || g.hold_used {
+        g.events.push(.Blocked)
+        return false
+    }
+    let old = g.hold
+    g.hold = g.piece.kind
+    g.events.push(.Held)
+    if old == NO_PIECE { g.spawn_next() } else { g.spawn(old) }
+    g.hold_used = true
+    true
+}
+
+priv fn base_points(rows: u64, spin: Spin) -> u64 {
+    match spin {
+        .None => if rows == 0 { 0 } else if rows == 1 { 100 } else if rows == 2 { 300 } else if rows == 3 { 500 } else { 800 }
+        .Mini => if rows == 0 { 100 } else if rows == 1 { 200 } else { 400 }
+        .Full => (rows + 1) * 400
+    }
+}
+
+priv fn Game.lock(mut g: Game, drop: i32) {
+    let p = g.piece
+    let spin = g.spin()
+    let hidden = true
+    for i in 0..4u64 {
+        let c = p.cell(i)
+        if c.y < VISIBLE { hidden = false }
+        g.set(c.x, c.y, (p.kind + 1).to_u8())
+    }
+    g.hold_used = false
+    g.events.push(.Locked { piece: p, drop })
+
+    g.rows = []
+    for y in 0..H {
+        let full = true
+        for x in 0..W { if g.at(x, y) == 0 { full = false } }
+        if full { g.rows.push(y) }
+    }
+    let n = g.rows.len()
+    let points = base_points(n, spin) * g.level
+    if n == 0 {
+        g.combo = 0
+        g.score += points
+        if !(spin is .None) {
+            g.events.push(.Cleared(Clear { rows: 0, spin, b2b: false, combo: 0, points, perfect: false }))
+        }
+        if hidden {
+            g.phase = .Over
+            g.events.push(.Over)
+        } else {
+            g.spawn_next()
+        }
+        return
+    }
+
+    let hard = n == 4 || !(spin is .None)
+    let b2b = hard && g.b2b
+    if b2b { points += points / 2 }
+    g.b2b = hard
+    points += 50 * g.combo * g.level
+    g.combo += 1
+    let filled: u64 = 0
+    for c in g.cells { if c != 0 { filled += 1 } }
+    let perfect = filled == n * 10
+    if perfect { points += (if n == 1 { 800 } else if n == 2 { 1200 } else if n == 3 { 1800 } else { 2000 }) * g.level }
+    g.score += points
+    g.phase = .Clearing
+    g.clear_t = 0.0
+    g.events.push(.Cleared(Clear { rows: n, spin, b2b, combo: g.combo - 1, points, perfect }))
+}
+
+/// Removes the full rows and lets everything above fall.
+priv fn Game.collapse(mut g: Game) {
+    let to: i32 = 0
+    for y in 0..H {
+        if g.rows.contains(y) { continue }
+        for x in 0..W {
+            let v = g.at(x, y)
+            g.set(x, to, v)
+        }
+        to += 1
+    }
+    for y in to..H { for x in 0..W { g.set(x, y, 0) } }
+    g.lines += g.rows.len()
+    g.events.push(.Collapsed)
+    let level = g.lines / 10 + 1
+    if level > g.level {
+        g.level = level
+        g.events.push(.LevelUp(level))
+    }
+}
+
+/// Seconds a piece takes to fall one row.
+pub fn fall_time(level: u64) -> f32 {
+    let n = (if level > 20 { 20u64 } else { level }).to_f32() - 1.0
+    std.f32.pow(0.8 - n * 0.007, n)
+}
+
+pub fn Game.press(mut g: Game, dx: i32) {
+    if dx < 0 { g.left = true } else { g.right = true }
+    g.dir = dx
+    g.das_t = 0.0
+    let _ = g.shift(dx)
+}
+
+pub fn Game.release(mut g: Game, dx: i32) {
+    if dx < 0 { g.left = false } else { g.right = false }
+    g.dir = if g.left { -1 } else if g.right { 1 } else { 0 }
+    g.das_t = 0.0
+}
+
+pub fn Game.release_all(mut g: Game) {
+    g.left = false
+    g.right = false
+    g.soft = false
+    g.dir = 0
+}
+
+pub fn Game.update(mut g: Game, dt: f32) {
+    if g.phase is .Over { return }
+    if g.dir != 0 { g.das_t += dt }
+    if g.phase is .Clearing {
+        g.clear_t += dt
+        if g.clear_t >= CLEAR_TIME {
+            g.collapse()
+            g.spawn_next()
+        }
+        return
+    }
+    while g.dir != 0 && g.das_t >= DAS {
+        g.das_t -= ARR
+        if !g.shift(g.dir) {
+            // Stay charged against the wall, so the next piece slides at once.
+            g.das_t = DAS
+            break
+        }
+    }
+
+    let step = fall_time(g.level)
+    if g.soft { step = std.f32.min(step, std.f32.max(step / 20.0, 0.012)) }
+    g.fall += dt / step
+    while g.fall >= 1.0 {
+        g.fall -= 1.0
+        let q = Piece { y: g.piece.y - 1, ..g.piece }
+        if !g.fits(q) { g.fall = 0.0; break }
+        g.piece = q
+        g.spun = false
+        if q.y < g.lowest {
+            g.lowest = q.y
+            g.resets = 0
+            g.lock_t = 0.0
+        }
+        if g.soft { g.score += 1; g.events.push(.SoftStep) }
+    }
+
+    let grounded = !g.fits(Piece { y: g.piece.y - 1, ..g.piece })
+    if grounded && !g.grounded { g.events.push(.Landed) }
+    g.grounded = grounded
+    if grounded {
+        g.lock_t += dt
+        if g.lock_t >= LOCK_DELAY { g.lock(0) }
+    }
+}
+
+/// Height of the tallest column, 0 to 40.
+pub fn Game.height(g: Game) -> i32 {
+    let top: i32 = 0
+    for y in 0..H { for x in 0..W { if g.at(x, y) != 0 { top = y + 1 } } }
+    top
+}

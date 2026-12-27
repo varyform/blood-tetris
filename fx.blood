@@ -1,0 +1,230 @@
+/// Everything that moves but does not matter to the rules: particles, shock waves, light beams,
+/// screen shake, floating text, and the springs behind the well's tilt.
+namespace tetris
+
+const MAX_PARTICLES: u64 = 5000
+/// Blue-violet; every level turns it a little further.
+pub const START_HUE: f32 = 0.3
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub age: f32 = 0.0
+    pub life: f32 = 1.0
+    pub size: f32 = 0.1
+    pub col: Rgb
+    pub kind: f32 = 0.0
+    pub rot: f32 = 0.0
+    pub spin: f32 = 0.0
+    pub gravity: f32 = 0.0
+    pub drag: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct Wave { pub x: f32, pub y: f32, pub age: f32 = 0.0, pub power: f32 = 1.0, pub speed: f32 = 16.0 }
+
+@derive(Copy)
+pub struct Beam { pub y: f32, pub age: f32 = 0.0, pub col: Rgb, pub seed: f32 }
+
+@derive(Copy)
+pub struct Trail { pub x: f32, pub bottom: f32, pub top: f32, pub age: f32 = 0.0, pub col: Rgb }
+
+/// A cell that has just locked and is still glowing.
+@derive(Copy)
+pub struct Spot { pub x: i32, pub y: i32, pub age: f32 = 0.0, pub power: f32 = 1.0 }
+
+pub struct Popup { pub text: str, pub size: f32, pub col: Rgb, pub age: f32, pub y: f32 }
+
+/// A large dim piece drifting behind the well.
+@derive(Copy)
+pub struct Drifter { pub x: f32, pub y: f32, pub kind: u64, pub size: f32, pub rot: f32, pub spin: f32, pub speed: f32 }
+
+/// A damped spring: `x` is pulled to 0.
+@derive(Copy)
+pub struct Spring { pub x: f32 = 0.0, pub v: f32 = 0.0 }
+
+pub fn Spring.step(mut s: Spring, dt: f32, stiffness: f32, damping: f32) {
+    s.v += (0.0 - s.x * stiffness - s.v * damping) * dt
+    s.x += s.v * dt
+}
+
+pub struct Fx {
+    pub rng: std.rand.Rng
+    pub particles: Vec<Particle>
+    pub waves: Vec<Wave>
+    pub beams: Vec<Beam>
+    pub trails: Vec<Trail>
+    pub spots: Vec<Spot>
+    pub popups: Vec<Popup>
+    pub drifters: Vec<Drifter>
+    /// How far each row still has to fall after a clear, in cells.
+    pub row_off: Vec<f32>
+    pub row_v: f32
+    pub trauma: f32
+    pub flash: f32
+    pub aberration: f32
+    pub energy: f32
+    pub hue: f32
+    pub hue_to: f32
+    pub tilt_x: Spring
+    pub tilt_y: Spring
+    pub drop: Spring
+    pub time: f32
+    pub travel: f32
+    pub dust: f32
+}
+
+pub fn Fx.new(seed: u64) -> Fx {
+    let rng = std.rand.seeded(seed)
+    let drifters: Vec<Drifter> = []
+    for i in 0..16u64 {
+        drifters.push(Drifter {
+            x: rng.range_f32(-22.0, 22.0), y: rng.range_f32(-16.0, 16.0), kind: i % 7
+            size: rng.range_f32(0.7, 2.0), rot: rng.range_f32(0.0, 6.28)
+            spin: rng.range_f32(-0.25, 0.25), speed: rng.range_f32(0.3, 1.0)
+        })
+    }
+    Fx {
+        rng, particles: Vec.with_capacity<Particle>(MAX_PARTICLES), waves: [], beams: [], trails: [], spots: [], popups: [], drifters
+        row_off: Vec.filled<f32>(40, 0.0), row_v: 0.0, trauma: 0.0, flash: 0.0, aberration: 0.0, energy: 0.0
+        hue: START_HUE, hue_to: START_HUE, tilt_x: Spring {}, tilt_y: Spring {}, drop: Spring {}, time: 0.0, travel: 0.0, dust: 0.0
+    }
+}
+
+/// The middle of a cell, in world units.
+pub fn cell_x(x: i32) -> f32 { x.to_f32() - 4.5 }
+pub fn cell_y(y: i32) -> f32 { y.to_f32() - 9.5 }
+
+/// Moves `from` towards `to` by the same share each second, whatever the frame rate.
+pub fn ease(from: f32, to: f32, rate: f32, dt: f32) -> f32 { to + (from - to) * std.f32.exp(0.0 - rate * dt) }
+
+pub fn Fx.emit(mut f: Fx, p: Particle) { if f.particles.len() < MAX_PARTICLES { f.particles.push(p) } }
+
+pub fn Fx.wave(mut f: Fx, x: f32, y: f32, power: f32, speed: f32) {
+    // The lens shader bends the picture around six waves; the newest matter most.
+    if f.waves.len() >= 6 { f.waves.reverse(); f.waves.truncate(5); f.waves.reverse() }
+    f.waves.push(Wave { x, y, power, speed })
+}
+
+pub fn Fx.shake(mut f: Fx, amount: f32) { f.trauma = std.f32.min(1.0, f.trauma + amount) }
+
+pub fn Fx.popup(mut f: Fx, move text: str, size: f32, col: Rgb) {
+    for p in mut f.popups { p.y += size * 1.25 }
+    f.popups.push(Popup { text, size, col, age: 0.0, y: 0.0 })
+}
+
+/// Sparks and dots thrown out of a point.
+pub fn Fx.burst(mut f: Fx, x: f32, y: f32, n: u64, speed: f32, col: Rgb) {
+    for i in 0..n {
+        let a = f.rng.range_f32(0.0, std.f32.TAU)
+        let v = speed * f.rng.range_f32(0.15, 1.0)
+        let spark = i % 3 != 0
+        f.emit(Particle {
+            x: x + f.rng.range_f32(-0.4, 0.4), y: y + f.rng.range_f32(-0.4, 0.4)
+            vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v + speed * 0.2
+            life: f.rng.range_f32(0.35, 1.1), size: if spark { f.rng.range_f32(0.03, 0.06) } else { f.rng.range_f32(0.10, 0.26) }
+            col: col.mix(WHITE, f.rng.range_f32(0.0, 0.4)).times(f.rng.range_f32(1.5, 4.0))
+            kind: if spark { SPARK } else { GLOW }, gravity: if spark { -14.0 } else { 1.5 }, drag: 2.2
+        })
+    }
+}
+
+/// A cell breaks into tumbling pieces of glass.
+pub fn Fx.shatter(mut f: Fx, x: f32, y: f32, col: Rgb, power: f32) {
+    for _ in 0..4u64 {
+        f.emit(Particle {
+            x: x + f.rng.range_f32(-0.3, 0.3), y: y + f.rng.range_f32(-0.3, 0.3)
+            vx: f.rng.range_f32(-7.0, 7.0) * power + x * 0.6, vy: f.rng.range_f32(-1.0, 10.0) * power
+            life: f.rng.range_f32(0.6, 1.4), size: f.rng.range_f32(0.14, 0.38), col, kind: BLOCK
+            rot: f.rng.range_f32(0.0, 6.28), spin: f.rng.range_f32(-14.0, 14.0), gravity: -26.0, drag: 0.5
+        })
+    }
+    f.burst(x, y, 7, 9.0 * power, col)
+}
+
+/// Dust kicked up where a piece lands.
+pub fn Fx.dust_line(mut f: Fx, x: f32, y: f32, col: Rgb, power: f32) {
+    for _ in 0..(4.0 + power * 8.0).to_u64() {
+        let side = f.rng.range_f32(-1.0, 1.0)
+        f.emit(Particle {
+            x: x + side * 0.5, y: y - 0.45, vx: side * (3.0 + 7.0 * power), vy: f.rng.range_f32(0.5, 5.0) * (0.4 + power)
+            life: f.rng.range_f32(0.25, 0.7), size: f.rng.range_f32(0.03, 0.055), col: col.mix(WHITE, 0.35).times(2.5)
+            kind: SPARK, gravity: -12.0, drag: 3.0
+        })
+    }
+}
+
+/// Starts each row where it was before the full rows below it went away.
+pub fn Fx.rows_fall(mut f: Fx, cleared: Vec<i32>) {
+    let to: u64 = 0
+    for y in 0..H {
+        if cleared.contains(y) { continue }
+        f.row_off[to] = y.to_f32() - to.to_f32()
+        to += 1
+    }
+    for i in to..40 { f.row_off[i] = 0.0 }
+    f.row_v = 0.0
+}
+
+/// `beat` runs from 1 on the beat down to 0; `base` is the energy the level gives.
+pub fn Fx.update(mut f: Fx, dt: f32, beat: f32, base: f32) {
+    f.time += dt
+    for p in mut f.particles {
+        p.age += dt
+        let k = std.f32.exp(0.0 - p.drag * dt)
+        p.vx *= k
+        p.vy = p.vy * k + p.gravity * dt
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.rot += p.spin * dt
+    }
+    f.particles.retain { p => p.age < p.life }
+    for w in mut f.waves { w.age += dt }
+    f.waves.retain { w => w.age < 1.3 }
+    for b in mut f.beams { b.age += dt }
+    f.beams.retain { b => b.age < 0.6 }
+    for t in mut f.trails { t.age += dt }
+    f.trails.retain { t => t.age < 0.38 }
+    for s in mut f.spots { s.age += dt }
+    f.spots.retain { s => s.age < 0.4 }
+    for p in mut f.popups { p.age += dt; p.y += dt * 0.5 }
+    f.popups.retain { p => p.age < 1.7 }
+    for d in mut f.drifters {
+        d.y -= d.speed * dt * (0.6 + f.energy)
+        d.rot += d.spin * dt
+        if d.y < -18.0 { d.y += 36.0 }
+    }
+
+    let falling = false
+    for off in f.row_off { if off > 0.0 { falling = true } }
+    if falling {
+        f.row_v += 130.0 * dt
+        let step = f.row_v * dt
+        for off in mut f.row_off { off = std.f32.max(0.0, off - step) }
+    }
+
+    // Motes of light rise around the well, more of them as the game heats up.
+    f.dust += dt * (10.0 + 30.0 * f.energy)
+    while f.dust >= 1.0 {
+        f.dust -= 1.0
+        let col = piece_color(f.rng.below(7)).times(0.5 + 0.8 * beat)
+        f.emit(Particle {
+            x: f.rng.range_f32(-16.0, 16.0), y: f.rng.range_f32(-13.0, 9.0), vx: f.rng.range_f32(-0.4, 0.4), vy: f.rng.range_f32(0.4, 1.6)
+            life: f.rng.range_f32(2.0, 5.0), size: f.rng.range_f32(0.06, 0.18), col, drag: 0.0
+        })
+    }
+
+    f.trauma = std.f32.max(0.0, f.trauma - dt * 1.7)
+    f.flash = ease(f.flash, 0.0, 7.0, dt)
+    f.aberration = ease(f.aberration, 0.0, 4.0, dt)
+    f.energy = ease(f.energy, base, 0.8, dt)
+    f.hue = ease(f.hue, f.hue_to, 1.2, dt)
+    f.travel += dt * (0.012 + 0.05 * f.energy)
+    f.travel -= std.f32.floor(f.travel)
+    f.tilt_x.step(dt, 90.0, 11.0)
+    f.tilt_y.step(dt, 90.0, 11.0)
+    f.drop.step(dt, 420.0, 24.0)
+}

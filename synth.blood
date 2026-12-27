@@ -1,0 +1,419 @@
+/// Every sound in the game, computed from oscillators, noise and filters. Nothing is loaded.
+/// Buffers are interleaved stereo at 48 kHz.
+namespace tetris
+
+pub const RATE: f32 = 48_000.0
+
+pub struct Sound {
+    pub data: Vec<f32>
+    /// Notes that ring past the end carry on at the start, so a music loop has no seam.
+    pub wraps: bool
+}
+
+@derive(Copy, Eq)
+pub enum Shape { Sine, Triangle, Saw, Square, Bell }
+
+@derive(Copy)
+pub struct Tone {
+    pub at: f32 = 0.0
+    pub dur: f32 = 0.2
+    pub hz: f32 = 440.0
+    /// The pitch glides from `hz` to `to_hz` with time constant `glide`. 0 keeps `hz`.
+    pub to_hz: f32 = 0.0
+    pub glide: f32 = 0.05
+    pub gain: f32 = 0.3
+    pub pan: f32 = 0.0
+    pub attack: f32 = 0.002
+    /// Time constant of the fall after the attack. 0 holds the level.
+    pub decay: f32 = 0.0
+    pub release: f32 = 0.02
+    pub shape: Shape = .Sine
+    pub detune: f32 = 0.0
+    pub cutoff: f32 = 18_000.0
+    /// Extra cutoff at the start of the note, gone after about `sweep` seconds.
+    pub bite: f32 = 0.0
+    pub sweep: f32 = 0.1
+    pub res: f32 = 0.2
+    /// Modulator ratio and depth of `.Bell`.
+    pub ratio: f32 = 3.5
+    pub index: f32 = 2.0
+}
+
+@derive(Copy)
+pub struct Noise {
+    pub at: f32 = 0.0
+    pub dur: f32 = 0.1
+    pub gain: f32 = 0.3
+    pub pan: f32 = 0.0
+    pub attack: f32 = 0.001
+    pub decay: f32 = 0.03
+    pub from: f32 = 4000.0
+    pub to: f32 = 4000.0
+    pub res: f32 = 0.3
+    pub band: bool = false
+}
+
+pub fn Sound.silent(seconds: f32) -> Sound {
+    let n = (seconds * RATE).to_u64()
+    Sound { data: Vec.filled<f32>(n * 2, 0.0), wraps: false }
+}
+
+pub fn Sound.frames(s: Sound) -> u64 { s.data.len() / 2 }
+
+pub fn midi(n: f32) -> f32 { 440.0 * std.f32.exp2((n - 69.0) / 12.0) }
+
+/// Sine of a phase in turns, good to about 0.1 %.
+priv fn wave_sin(phase: f32) -> f32 {
+    let x = phase - std.f32.floor(phase)
+    x = x * 2.0 - 1.0
+    let y = -4.0 * x * (1.0 - std.f32.abs(x))
+    y * (0.775 + 0.225 * std.f32.abs(y))
+}
+
+/// Rounds off a step so that saws and squares do not alias.
+priv fn blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let x = t / dt
+        return x + x - x * x - 1.0
+    }
+    if t > 1.0 - dt {
+        let x = (t - 1.0) / dt
+        return x * x + x + x + 1.0
+    }
+    0.0
+}
+
+priv fn saw(t: f32, dt: f32) -> f32 { 2.0 * t - 1.0 - blep(t, dt) }
+
+priv fn wrap1(x: f32) -> f32 { if x >= 1.0 { x - 1.0 } else { x } }
+
+priv fn Sound.mix_at(mut s: Sound, frame: u64, l: f32, r: f32) {
+    let n = s.data.len() / 2
+    let f = frame
+    if f >= n {
+        if !s.wraps { return }
+        f = f % n
+    }
+    s.data[f * 2] += l
+    s.data[f * 2 + 1] += r
+}
+
+pub fn Sound.tone(mut s: Sound, t: Tone) {
+    let start = (t.at * RATE).to_u64()
+    let total = ((t.dur + t.release) * RATE).to_u64()
+    let hold = t.dur
+    let gl = t.gain * std.f32.sqrt(0.5 - t.pan * 0.5)
+    let gr = t.gain * std.f32.sqrt(0.5 + t.pan * 0.5)
+    let target = if t.to_hz > 0.0 { t.to_hz } else { t.hz }
+    let glide = std.f32.exp(-1.0 / (t.glide * RATE))
+    let fall = if t.decay > 0.0 { std.f32.exp(-1.0 / (t.decay * RATE)) } else { 1.0 }
+    let filtered = t.cutoff < 17_000.0
+    let hz = t.hz
+    let level: f32 = 1.0
+    let p1: f32 = 0.0
+    let p2: f32 = 0.33
+    let pm: f32 = 0.0
+    let ic1: f32 = 0.0
+    let ic2: f32 = 0.0
+    let g: f32 = 0.0
+    let k = 2.0 - 1.9 * t.res
+    let a1: f32 = 0.0
+    for i in 0..total {
+        let time = i.to_f32() / RATE
+        hz = target + (hz - target) * glide
+        let d1 = hz / RATE
+        let d2 = d1 * (1.0 + t.detune)
+        let x = match t.shape {
+            .Sine => wave_sin(p1)
+            .Triangle => 1.0 - 4.0 * std.f32.abs(p1 - 0.5)
+            .Saw => if t.detune > 0.0 { (saw(p1, d1) + saw(p2, d2)) * 0.5 } else { saw(p1, d1) }
+            .Square => (saw(p1, d1) - saw(wrap1(p1 + 0.5), d1)) * 0.6
+            .Bell => wave_sin(p1 + wave_sin(pm) * t.index * level * 0.159)
+        }
+        p1 = wrap1(p1 + d1)
+        p2 = wrap1(p2 + d2)
+        pm += d1 * t.ratio
+        if pm >= 1.0 { pm -= std.f32.floor(pm) }
+        if filtered {
+            if i % 32 == 0 {
+                let fc = t.cutoff + t.bite * std.f32.exp(-1.0 * time / t.sweep)
+                g = std.f32.tan(std.f32.PI * std.f32.min(fc, 18_000.0) / RATE)
+                a1 = 1.0 / (1.0 + g * (g + k))
+            }
+            let v3 = x - ic2
+            let v1 = a1 * (ic1 + g * v3)
+            let v2 = ic2 + g * v1
+            ic1 = 2.0 * v1 - ic1
+            ic2 = 2.0 * v2 - ic2
+            x = v2
+        }
+        let env = level
+        if time < t.attack { env = time / t.attack } else { level *= fall }
+        if time > hold { env *= std.f32.max(0.0, 1.0 - (time - hold) / t.release) }
+        s.mix_at(start + i, x * env * gl, x * env * gr)
+    }
+}
+
+pub fn Sound.noise(mut s: Sound, n: Noise) {
+    let start = (n.at * RATE).to_u64()
+    let total = (n.dur * RATE).to_u64()
+    let rng = std.rand.seeded(total * 31 + start + 7)
+    let gl = n.gain * std.f32.sqrt(0.5 - n.pan * 0.5)
+    let gr = n.gain * std.f32.sqrt(0.5 + n.pan * 0.5)
+    let fall = std.f32.exp(-1.0 / (n.decay * RATE))
+    let k = 2.0 - 1.9 * n.res
+    let level: f32 = 1.0
+    let ic1: f32 = 0.0
+    let ic2: f32 = 0.0
+    let g: f32 = 0.0
+    let a1: f32 = 0.0
+    for i in 0..total {
+        let time = i.to_f32() / RATE
+        if i % 32 == 0 {
+            let u = i.to_f32() / total.to_f32()
+            g = std.f32.tan(std.f32.PI * std.f32.min(n.from + (n.to - n.from) * u, 18_000.0) / RATE)
+            a1 = 1.0 / (1.0 + g * (g + k))
+        }
+        let v3 = rng.range_f32(-1.0, 1.0) - ic2
+        let v1 = a1 * (ic1 + g * v3)
+        let v2 = ic2 + g * v1
+        ic1 = 2.0 * v1 - ic1
+        ic2 = 2.0 * v2 - ic2
+        let x = if n.band { v1 } else { v2 }
+        let env = level
+        if time < n.attack { env = time / n.attack } else { level *= fall }
+        let left = (total - i).to_f32() / RATE
+        if left < 0.005 { env *= left / 0.005 }
+        s.mix_at(start + i, x * env * gl, x * env * gr)
+    }
+}
+
+/// Copies another sound in, starting at a frame.
+pub fn Sound.add(mut s: Sound, other: Sound, frame: u64, gain: f32) {
+    for i in 0..other.frames() {
+        s.mix_at(frame + i, other.data[i * 2] * gain, other.data[i * 2 + 1] * gain)
+    }
+}
+
+const COMBS: [u64; 8] = [1687, 1601, 2053, 2251, 1733, 1657, 2111, 2293]
+
+/// A small Schroeder reverb: four damped combs and an all-pass on each side.
+pub fn Sound.reverb(mut s: Sound, wet: f32, feedback: f32) {
+    let n = s.frames()
+    for ch in 0..2u64 {
+        let sum = Vec.filled<f32>(n, 0.0)
+        for c in 0..4u64 {
+            let len = COMBS[ch * 4 + c]
+            let line = Vec.filled<f32>(len, 0.0)
+            let low: f32 = 0.0
+            let at: u64 = 0
+            for i in 0..n {
+                let out = line[at]
+                low = out * 0.7 + low * 0.3
+                line[at] = s.data[i * 2 + ch] + low * feedback
+                sum[i] += out * 0.25
+                at += 1
+                if at == len { at = 0 }
+            }
+        }
+        let len: u64 = 547 + ch * 23
+        let line = Vec.filled<f32>(len, 0.0)
+        let at: u64 = 0
+        for i in 0..n {
+            let held = line[at]
+            let x = sum[i] + held * 0.5
+            line[at] = x
+            // Fade the tail out, so cutting it at the end of the buffer does not click.
+            let fade = std.f32.min(1.0, (n - i).to_f32() / 4800.0)
+            let dry = s.data[i * 2 + ch]
+            s.data[i * 2 + ch] = (dry + (held - x * 0.5) * wet) * fade
+            at += 1
+            if at == len { at = 0 }
+        }
+    }
+}
+
+/// The sound effects. The number of each is its slot in the mixer.
+@derive(Copy, Eq)
+pub enum Sfx {
+    Move, Rotate, Blocked, Land, Lock, Drop, Hold, Clear1, Clear2, Clear3,
+    Tetris, Spin, Level, Over, Perfect, Start, Pause, Combo, Step,
+}
+
+pub const SFX: [Sfx; 19] = [
+    .Move, .Rotate, .Blocked, .Land, .Lock, .Drop, .Hold, .Clear1, .Clear2, .Clear3,
+    .Tetris, .Spin, .Level, .Over, .Perfect, .Start, .Pause, .Combo, .Step,
+]
+
+pub fn Sfx.slot(s: Sfx) -> u32 {
+    for i in 0..SFX.len() { if SFX[i] == s { return i.to_u32() } }
+    0
+}
+
+/// A struck-glass note with a soft body underneath.
+priv fn glass(mut s: Sound, at: f32, note: f32, gain: f32, ring: f32, pan: f32) {
+    let hz = midi(note)
+    s.tone(Tone { at, dur: ring * 3.0, hz, gain, pan, decay: ring, shape: .Bell, ratio: 3.51, index: 2.4, release: 0.05 })
+    s.tone(Tone { at, dur: ring * 3.0, hz: hz * 2.003, gain: gain * 0.35, pan: 0.0 - pan, decay: ring * 0.6, release: 0.05 })
+}
+
+priv fn boom(mut s: Sound, at: f32, gain: f32, from: f32, to: f32, ring: f32) {
+    s.tone(Tone { at, dur: ring * 3.0, hz: from, to_hz: to, glide: 0.035, gain, decay: ring, release: 0.04 })
+    s.noise(Noise { at, dur: 0.05, gain: gain * 0.5, decay: 0.012, from: 5000.0, to: 800.0 })
+}
+
+/// Line clears run up an A minor chord, higher and longer for more rows.
+priv fn clear_sound(rows: u64) -> Sound {
+    let s = Sound.silent(1.5 + rows.to_f32() * 0.15)
+    let notes: Vec<f32> = [69.0, 72.0, 76.0, 81.0, 84.0, 88.0]
+    for i in 0..(rows + 2) {
+        let pan = if i % 2 == 0 { -0.4 } else { 0.4 }
+        glass(mut s, i.to_f32() * 0.055, notes[i], 0.2, 0.2 + rows.to_f32() * 0.05, pan)
+    }
+    s.noise(Noise { dur: 0.5, gain: 0.28, attack: 0.04, decay: 0.16, from: 900.0, to: 9000.0, res: 0.6, band: true })
+    boom(mut s, 0.0, 0.3 + rows.to_f32() * 0.05, 150.0, 48.0, 0.12)
+    s.reverb(0.5, 0.78)
+    s
+}
+
+pub fn Sfx.render(k: Sfx) -> Sound {
+    match k {
+        .Move => {
+            let s = Sound.silent(0.09)
+            s.tone(Tone { dur: 0.05, hz: 1150.0, to_hz: 760.0, glide: 0.012, gain: 0.2, decay: 0.014, shape: .Triangle })
+            s.noise(Noise { dur: 0.02, gain: 0.12, decay: 0.004, from: 7000.0, to: 5000.0, band: true })
+            s
+        }
+        .Rotate => {
+            let s = Sound.silent(0.2)
+            s.tone(Tone { dur: 0.1, hz: 520.0, to_hz: 1040.0, glide: 0.018, gain: 0.2, decay: 0.035, shape: .Triangle })
+            s.tone(Tone { at: 0.012, dur: 0.12, hz: 1568.0, gain: 0.09, decay: 0.03, shape: .Bell, ratio: 2.0, index: 1.2 })
+            s
+        }
+        .Blocked => {
+            let s = Sound.silent(0.14)
+            s.tone(Tone { dur: 0.08, hz: 150.0, to_hz: 110.0, gain: 0.25, decay: 0.03, shape: .Square, cutoff: 700.0 })
+            s
+        }
+        .Land => {
+            let s = Sound.silent(0.16)
+            s.tone(Tone { dur: 0.1, hz: 240.0, to_hz: 130.0, glide: 0.02, gain: 0.28, decay: 0.03 })
+            s
+        }
+        .Lock => {
+            let s = Sound.silent(0.3)
+            boom(mut s, 0.0, 0.42, 210.0, 78.0, 0.05)
+            s.tone(Tone { dur: 0.1, hz: 880.0, gain: 0.07, decay: 0.025, shape: .Bell, ratio: 1.41 })
+            s
+        }
+        .Drop => {
+            let s = Sound.silent(0.75)
+            s.noise(Noise { dur: 0.06, gain: 0.35, decay: 0.02, from: 9000.0, to: 1500.0, band: true })
+            boom(mut s, 0.012, 0.8, 190.0, 42.0, 0.11)
+            s.tone(Tone { at: 0.012, dur: 0.25, hz: 330.0, gain: 0.1, decay: 0.05, shape: .Bell, ratio: 2.76, index: 4.0 })
+            s.reverb(0.22, 0.6)
+            s
+        }
+        .Hold => {
+            let s = Sound.silent(0.6)
+            s.noise(Noise { dur: 0.22, gain: 0.3, attack: 0.08, decay: 0.06, from: 600.0, to: 5200.0, res: 0.8, band: true })
+            glass(mut s, 0.05, 76.0, 0.11, 0.07, -0.3)
+            glass(mut s, 0.11, 81.0, 0.11, 0.09, 0.3)
+            s.reverb(0.35, 0.65)
+            s
+        }
+        .Clear1 => clear_sound(1)
+        .Clear2 => clear_sound(2)
+        .Clear3 => clear_sound(3)
+        .Tetris => {
+            let s = Sound.silent(2.8)
+            boom(mut s, 0.0, 0.85, 170.0, 36.0, 0.3)
+            s.noise(Noise { dur: 1.2, gain: 0.3, attack: 0.01, decay: 0.4, from: 11_000.0, to: 500.0, res: 0.4, band: true })
+            for n in [57.0f32, 64.0, 69.0, 72.0, 76.0] {
+                s.tone(Tone {
+                    dur: 0.9, hz: midi(n), gain: 0.09, attack: 0.01, decay: 0.5, release: 0.4, shape: .Saw
+                    detune: 0.008, cutoff: 700.0, bite: 7000.0, sweep: 0.25, pan: (n - 66.0) * 0.05
+                })
+            }
+            let run: Vec<f32> = [76.0, 81.0, 84.0, 88.0, 93.0, 96.0]
+            for i in 0..run.len() {
+                glass(mut s, 0.05 + i.to_f32() * 0.06, run[i], 0.14, 0.4, if i % 2 == 0 { -0.6 } else { 0.6 })
+            }
+            s.reverb(0.55, 0.84)
+            s
+        }
+        .Spin => {
+            let s = Sound.silent(1.0)
+            s.tone(Tone { dur: 0.3, hz: 330.0, to_hz: 1320.0, glide: 0.08, gain: 0.16, decay: 0.12, shape: .Bell, ratio: 1.5, index: 5.0 })
+            glass(mut s, 0.07, 83.0, 0.13, 0.14, 0.4)
+            glass(mut s, 0.13, 88.0, 0.13, 0.18, -0.4)
+            s.reverb(0.45, 0.75)
+            s
+        }
+        .Level => {
+            let s = Sound.silent(2.2)
+            let run: Vec<f32> = [69.0, 73.0, 76.0, 81.0, 85.0, 88.0]
+            for i in 0..run.len() {
+                let at = i.to_f32() * 0.075
+                s.tone(Tone { at, dur: 0.12, hz: midi(run[i]), gain: 0.13, decay: 0.12, release: 0.2, shape: .Saw, detune: 0.006, cutoff: 1500.0, bite: 5000.0 })
+                glass(mut s, at, run[i] + 12.0, 0.09, 0.25, (i.to_f32() - 2.5) * 0.25)
+            }
+            s.noise(Noise { dur: 0.5, gain: 0.2, attack: 0.4, decay: 0.05, from: 500.0, to: 10_000.0, res: 0.6, band: true })
+            s.reverb(0.5, 0.82)
+            s
+        }
+        .Over => {
+            let s = Sound.silent(3.4)
+            let run: Vec<f32> = [69.0, 65.0, 62.0, 57.0, 50.0]
+            for i in 0..run.len() {
+                let hz = midi(run[i])
+                s.tone(Tone {
+                    at: i.to_f32() * 0.2, dur: 0.7, hz, to_hz: hz * 0.94, glide: 0.5, gain: 0.17, decay: 0.5, release: 0.5
+                    shape: .Saw, detune: 0.012, cutoff: 350.0, bite: 2200.0, sweep: 0.3
+                })
+            }
+            boom(mut s, 0.8, 0.7, 120.0, 32.0, 0.45)
+            s.reverb(0.55, 0.85)
+            s
+        }
+        .Perfect => {
+            let s = Sound.silent(3.0)
+            let run: Vec<f32> = [81.0, 85.0, 88.0, 93.0, 97.0, 100.0, 105.0]
+            for i in 0..run.len() { glass(mut s, i.to_f32() * 0.09, run[i], 0.13, 0.6, (i.to_f32() - 3.0) * 0.25) }
+            for n in [57.0f32, 61.0, 64.0, 69.0] {
+                s.tone(Tone { dur: 1.4, hz: midi(n), gain: 0.1, attack: 0.2, release: 0.8, shape: .Saw, detune: 0.007, cutoff: 1800.0 })
+            }
+            s.reverb(0.6, 0.86)
+            s
+        }
+        .Start => {
+            let s = Sound.silent(1.8)
+            s.noise(Noise { dur: 0.6, gain: 0.3, attack: 0.3, decay: 0.12, from: 300.0, to: 7000.0, res: 0.7, band: true })
+            boom(mut s, 0.3, 0.7, 160.0, 44.0, 0.2)
+            glass(mut s, 0.3, 69.0, 0.14, 0.3, -0.3)
+            glass(mut s, 0.3, 76.0, 0.14, 0.3, 0.3)
+            glass(mut s, 0.38, 81.0, 0.14, 0.35, 0.0)
+            s.reverb(0.5, 0.8)
+            s
+        }
+        .Pause => {
+            let s = Sound.silent(0.5)
+            glass(mut s, 0.0, 76.0, 0.12, 0.06, -0.2)
+            glass(mut s, 0.07, 71.0, 0.12, 0.09, 0.2)
+            s.reverb(0.3, 0.6)
+            s
+        }
+        .Combo => {
+            let s = Sound.silent(0.9)
+            glass(mut s, 0.0, 69.0, 0.2, 0.16, 0.0)
+            glass(mut s, 0.05, 76.0, 0.13, 0.16, 0.0)
+            s.reverb(0.4, 0.7)
+            s
+        }
+        .Step => {
+            let s = Sound.silent(0.04)
+            s.tone(Tone { dur: 0.018, hz: 620.0, to_hz: 480.0, gain: 0.08, decay: 0.008, shape: .Triangle })
+            s
+        }
+    }
+}

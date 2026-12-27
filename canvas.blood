@@ -1,0 +1,117 @@
+/// The list of shapes the GPU draws this frame. One unit is one cell of the well; the origin is
+/// the middle of the screen and y points up. Colours are linear and may exceed 1, which glows.
+namespace tetris
+
+@derive(Copy)
+pub struct Rgb { pub r: f32, pub g: f32, pub b: f32 }
+
+pub fn Rgb.times(c: Rgb, k: f32) -> Rgb { Rgb { r: c.r * k, g: c.g * k, b: c.b * k } }
+pub fn Rgb.mix(c: Rgb, d: Rgb, t: f32) -> Rgb {
+    Rgb { r: c.r + (d.r - c.r) * t, g: c.g + (d.g - c.g) * t, b: c.b + (d.b - c.b) * t }
+}
+
+/// Matches `Inst` in host/shaders.metal.inc: 16 floats.
+@repr(C) @derive(Copy)
+pub struct Inst {
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub hw: f32 = 0.5, pub hh: f32 = 0.5
+    pub r: f32 = 1.0, pub g: f32 = 1.0, pub b: f32 = 1.0, pub a: f32 = 1.0
+    pub kind: f32 = 0.0, pub rot: f32 = 0.0, pub p: f32 = 1.0, pub q: f32 = 0.0
+    pub depth: f32 = 0.0, pub radius: f32 = 0.0, pub extra: f32 = 0.0, pub fixed: f32 = 0.0
+}
+
+pub const GLOW: f32 = 0.0
+pub const BLOCK: f32 = 1.0
+pub const SPARK: f32 = 2.0
+pub const PANEL: f32 = 3.0
+pub const GHOST: f32 = 4.0
+pub const GRID: f32 = 5.0
+pub const BEAM: f32 = 6.0
+pub const TRAIL: f32 = 7.0
+pub const GLYPH: f32 = 8.0
+pub const RING: f32 = 9.0
+pub const FILL: f32 = 10.0
+
+/// I J L O S T Z, then the grey of a finished game.
+const PALETTE: [f32; 24] = [
+    0.02, 0.62, 0.95,
+    0.06, 0.16, 1.00,
+    1.00, 0.27, 0.02,
+    1.00, 0.62, 0.03,
+    0.06, 0.85, 0.16,
+    0.52, 0.08, 1.00,
+    1.00, 0.04, 0.12,
+    0.16, 0.17, 0.22,
+]
+
+pub fn piece_color(kind: u64) -> Rgb {
+    let k = (if kind > 7 { 7 } else { kind }) * 3
+    Rgb { r: PALETTE[k], g: PALETTE[k + 1], b: PALETTE[k + 2] }
+}
+
+pub const WHITE: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 }
+pub const SOFT: Rgb = Rgb { r: 0.42, g: 0.50, b: 0.66 }
+
+pub struct Canvas {
+    pub insts: Vec<Inst>
+    /// Widths of the printable ASCII characters, in ems.
+    pub advances: Vec<f32>
+    /// Raises everything drawn towards the viewer; see `depth` in the vertex shader.
+    pub depth: f32
+}
+
+pub fn Canvas.new(move advances: Vec<f32>) -> Canvas {
+    Canvas { insts: Vec.with_capacity<Inst>(8192), advances, depth: 0.0 }
+}
+
+pub fn Canvas.put(mut c: Canvas, i: Inst) { c.insts.push(Inst { depth: c.depth, ..i }) }
+
+pub fn Canvas.shape(mut c: Canvas, kind: f32, x: f32, y: f32, hw: f32, hh: f32, col: Rgb, a: f32) {
+    c.put(Inst { x, y, hw, hh, r: col.r, g: col.g, b: col.b, a, kind })
+}
+
+/// A glass block. `light` scales its brightness and `flash` (0 to 1) turns it white hot.
+pub fn Canvas.block(mut c: Canvas, x: f32, y: f32, size: f32, rot: f32, col: Rgb, a: f32, light: f32, flash: f32) {
+    let h = size * 0.475
+    c.put(Inst { x, y, hw: h, hh: h, r: col.r, g: col.g, b: col.b, a, kind: BLOCK, rot, p: light, q: flash })
+}
+
+pub fn Canvas.panel(mut c: Canvas, x: f32, y: f32, hw: f32, hh: f32, col: Rgb, a: f32, line: f32) {
+    c.put(Inst { x, y, hw, hh, r: col.r, g: col.g, b: col.b, a, kind: PANEL, p: line, radius: 0.35 })
+}
+
+pub fn Canvas.text_width(c: Canvas, s: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 32 && ch < 127 { w += c.advances[(ch - 32).to_u64()] * size }
+    }
+    w
+}
+
+/// Draws one line of ASCII. `align` is 0 for left, 0.5 for centred and 1 for right of `x`.
+pub fn Canvas.text(mut c: Canvas, s: str, x: f32, y: f32, size: f32, align: f32, col: Rgb, a: f32) {
+    let pen = x - c.text_width(s, size) * align
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch < 32 || ch >= 127 { continue }
+        if ch != ' ' {
+            // The atlas cell is 1.2 x 1.6 em, with the pen 0.1 em in and the baseline 0.45 em up.
+            c.put(Inst {
+                x: pen + size * 0.5, y: y + size * 0.35, hw: size * 0.6, hh: size * 0.8
+                r: col.r, g: col.g, b: col.b, a, kind: GLYPH, p: (ch - 32).to_f32()
+            })
+        }
+        pen += c.advances[(ch - 32).to_u64()] * size
+    }
+}
+
+/// `1234567` as `1,234,567`.
+pub fn grouped(n: u64) -> str {
+    let digits = "${n}"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

@@ -1,0 +1,160 @@
+/// The soundtrack: the Russian folk song "Korobeiniki" as a 24-bar synthwave loop (A A B), written
+/// into four stems that the game fades in and out. `Composer.step` writes an eighth note at a time,
+/// so the title screen keeps animating while the music is being made.
+namespace tetris
+
+pub const EIGHTH: u64 = 10_909
+pub const SLOTS: u64 = 192
+pub const STEMS: u64 = 4
+pub const DRUMS: u64 = 0
+pub const BASS: u64 = 1
+pub const ARP: u64 = 2
+pub const LEAD: u64 = 3
+
+/// (MIDI note, length in eighths) pairs. Note 0 is a rest.
+const LEAD_A: [u8; 76] = [
+    76, 2, 71, 1, 72, 1, 74, 2, 72, 1, 71, 1,
+    69, 2, 69, 1, 72, 1, 76, 2, 74, 1, 72, 1,
+    71, 3, 72, 1, 74, 2, 76, 2,
+    72, 2, 69, 2, 69, 4,
+    0, 1, 74, 2, 77, 1, 81, 2, 79, 1, 77, 1,
+    76, 3, 72, 1, 76, 2, 74, 1, 72, 1,
+    71, 2, 71, 1, 72, 1, 74, 2, 76, 2,
+    72, 2, 69, 2, 69, 4,
+]
+const LEAD_B: [u8; 32] = [
+    76, 4, 72, 4, 74, 4, 71, 4, 72, 4, 69, 4, 68, 4, 71, 4,
+    76, 4, 72, 4, 74, 4, 71, 4, 72, 2, 76, 2, 81, 4, 80, 8,
+]
+
+/// Bass note and triad of the chords A minor, E, D minor and C.
+const CHORDS: [u8; 16] = [45, 57, 60, 64, 40, 56, 59, 64, 38, 57, 62, 65, 36, 55, 60, 64]
+const BARS_A: [u64; 8] = [1, 0, 1, 0, 2, 3, 1, 0]
+const BARS_B: [u64; 8] = [0, 1, 0, 1, 0, 1, 0, 1]
+const ARP_STEPS: [u64; 16] = [0, 1, 2, 3, 2, 1, 4, 2, 0, 2, 3, 4, 3, 2, 1, 2]
+
+pub struct Composer {
+    pub stems: Vec<Sound>
+    pub slot: u64
+    priv kick: Sound
+    priv snare: Sound
+    priv hat: Sound
+    priv note: u64
+    priv next: u64
+}
+
+pub fn Composer.new() -> Composer {
+    let stems: Vec<Sound> = []
+    for _ in 0..STEMS { stems.push(Sound { data: Vec.filled<f32>(SLOTS * EIGHTH * 2, 0.0), wraps: true }) }
+
+    let kick = Sound.silent(0.4)
+    kick.tone(Tone { dur: 0.35, hz: 210.0, to_hz: 47.0, glide: 0.022, gain: 0.95, decay: 0.12 })
+    kick.noise(Noise { dur: 0.012, gain: 0.25, decay: 0.003, from: 6000.0, to: 3000.0 })
+    let snare = Sound.silent(0.5)
+    snare.noise(Noise { dur: 0.24, gain: 0.55, decay: 0.065, from: 3200.0, to: 2000.0, res: 0.2, band: true })
+    snare.tone(Tone { dur: 0.12, hz: 260.0, to_hz: 175.0, gain: 0.3, decay: 0.04 })
+    snare.reverb(0.4, 0.7)
+    let hat = Sound.silent(0.08)
+    hat.noise(Noise { dur: 0.07, gain: 0.3, decay: 0.014, from: 11_000.0, to: 10_000.0, res: 0.4, band: true })
+    Composer { stems, slot: 0, kick, snare, hat, note: 0, next: 0 }
+}
+
+pub fn Composer.done(c: Composer) -> bool { c.slot >= SLOTS }
+
+/// The lead note at index `i` of the A A B sequence, as (pitch, eighths).
+priv fn lead_note(i: u64) -> (u64, u64) {
+    let a = LEAD_A.len() / 2
+    if i < a * 2 {
+        let k = (i % a) * 2
+        return (LEAD_A[k].to_u64(), LEAD_A[k + 1].to_u64())
+    }
+    let k = (i - a * 2) * 2
+    if k + 1 >= LEAD_B.len() { return (0, SLOTS) }
+    (LEAD_B[k].to_u64(), LEAD_B[k + 1].to_u64())
+}
+
+priv fn seconds(eighths: f32) -> f32 { eighths * EIGHTH.to_f32() / RATE }
+
+pub fn Composer.step(mut c: Composer) {
+    if c.done() { return }
+    let slot = c.slot
+    let frame = slot * EIGHTH
+    let at = seconds(slot.to_f32())
+    let bar = slot / 8
+    let beat8 = slot % 8
+    let bridge = bar >= 16
+    let chord = (if bridge { BARS_B[bar % 8] } else { BARS_A[bar % 8] }) * 4
+
+    // Drums: four on the floor, a clap on two and four, hats off the beat, a fill every eight bars.
+    if beat8 % 2 == 0 { c.stems[DRUMS].add(c.kick, frame, 0.62) }
+    if beat8 == 2 || beat8 == 6 { c.stems[DRUMS].add(c.snare, frame, 0.6) }
+    c.stems[DRUMS].add(c.hat, frame, if beat8 % 2 == 1 { 0.6 } else { 0.22 })
+    c.stems[DRUMS].add(c.hat, frame + EIGHTH / 2, 0.18)
+    if bar % 8 == 7 && beat8 >= 5 {
+        c.stems[DRUMS].add(c.snare, frame, 0.35)
+        c.stems[DRUMS].add(c.snare, frame + EIGHTH / 2, 0.45)
+    }
+
+    // Bass: octave eighths. Pad: one chord a bar.
+    let root = CHORDS[chord].to_f32()
+    let low = if beat8 % 2 == 0 { root } else { root + 12.0 }
+    c.stems[BASS].tone(Tone {
+        at, dur: seconds(0.8), hz: midi(low), gain: 0.24, decay: 0.25, shape: .Saw, detune: 0.004
+        cutoff: 260.0, bite: 1500.0, sweep: 0.06, res: 0.5
+    })
+    c.stems[BASS].tone(Tone { at, dur: seconds(0.8), hz: midi(root), gain: 0.16, decay: 0.3 })
+    if beat8 == 0 {
+        for i in 1..4u64 {
+            c.stems[BASS].tone(Tone {
+                at, dur: seconds(7.4), hz: midi(CHORDS[chord + i].to_f32()), gain: 0.065, pan: (i.to_f32() - 2.0) * 0.7
+                attack: 0.18, release: 0.5, shape: .Saw, detune: 0.009, cutoff: 850.0, bite: 500.0, sweep: 0.8
+            })
+        }
+    }
+
+    // Arpeggio: sixteenths with an echo on the other side.
+    for h in 0..2u64 {
+        let step = ARP_STEPS[(slot * 2 + h) % 16]
+        let note = CHORDS[chord + 1 + step % 3].to_f32() + (step / 3).to_f32() * 12.0 + 12.0
+        let pan = if h == 0 { -0.55 } else { 0.55 }
+        let t = Tone {
+            at: at + seconds(0.5) * h.to_f32(), dur: 0.09, hz: midi(note), gain: 0.1, pan, decay: 0.07, release: 0.05
+            shape: .Square, cutoff: 900.0, bite: 4200.0, sweep: 0.04, res: 0.4
+        }
+        c.stems[ARP].tone(t)
+        c.stems[ARP].tone(Tone { at: t.at + seconds(1.5), gain: 0.04, pan: 0.0 - pan, cutoff: 700.0, bite: 2000.0, ..t })
+    }
+
+    // Lead: two echoes, and an octave on top the second time round.
+    if slot == c.next {
+        let (note, len) = lead_note(c.note)
+        c.note += 1
+        c.next += len
+        if note != 0 {
+            let t = Tone {
+                at, dur: seconds(len.to_f32() * 0.88), hz: midi(note.to_f32()), gain: 0.17, attack: 0.008, decay: 0.7, release: 0.09
+                shape: .Saw, detune: 0.006, cutoff: 1700.0, bite: 3200.0, sweep: 0.14, res: 0.3
+            }
+            c.stems[LEAD].tone(t)
+            c.stems[LEAD].tone(Tone { at: at + seconds(1.5), gain: 0.05, pan: -0.7, cutoff: 1500.0, bite: 800.0, ..t })
+            c.stems[LEAD].tone(Tone { at: at + seconds(3.0), gain: 0.028, pan: 0.7, cutoff: 1100.0, bite: 400.0, ..t })
+            if bar >= 8 {
+                c.stems[LEAD].tone(Tone { hz: t.hz * 2.0, gain: if bridge { 0.045 } else { 0.06 }, shape: .Triangle, ..t })
+            }
+        }
+    }
+    c.slot += 1
+    if c.done() { c.pump() }
+}
+
+/// Dips the bass and pad on every kick, the way a side-chained compressor would.
+priv fn Composer.pump(mut c: Composer) {
+    let beat = EIGHTH * 2
+    let n = c.stems[BASS].frames()
+    for i in 0..n {
+        let t = (i % beat).to_f32() / beat.to_f32()
+        let k = 0.35 + 0.65 * std.f32.min(1.0, t * 2.4)
+        c.stems[BASS].data[i * 2] *= k
+        c.stems[BASS].data[i * 2 + 1] *= k
+    }
+}

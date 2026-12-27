@@ -1,0 +1,15 @@
+Package {
+    name: "tetris"
+    version: "0.1.0"
+    entry: "tetris.main"
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["tt_*"]
+        macos: Link {
+            c_sources: ["host/host.m"]
+            include_dirs: ["host"]
+            c_flags: ["-std=gnu23", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Wno-deprecated-declarations"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "AVFoundation", "Foundation"]
+        }
+    }
+}
