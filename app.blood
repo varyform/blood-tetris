@@ -26,6 +26,9 @@ pub struct App {
     pub sounds: u64
     pub sound_on: bool
     pub music_on: bool
+    pub hdr_on: bool
+    /// The brightest value the display can show, where 1 is SDR white.
+    pub headroom: f32
     /// The rules stand still for this long after a big clear.
     pub freeze: f32
     priv last: Piece
@@ -37,7 +40,7 @@ pub fn App.new(seed: u64, best: u64) -> App {
     App {
         game, fx: Fx.new(seed ^ 0x5eed), mode: .Title, best, record: false, shown_score: 0, over_t: 0.0, beat: 0.0, danger: 0.0
         piece_x: 0.0, piece_y: 0.0, piece_rot: 0.0, queue_slide: 0.0, quit: false, save: false
-        music: Composer.new(), music_ready: false, sounds: 0, sound_on: true, music_on: true, freeze: 0.0, last
+        music: Composer.new(), music_ready: false, sounds: 0, sound_on: true, music_on: true, hdr_on: true, headroom: 1.0, freeze: 0.0, last
     }
 }
 
@@ -115,6 +118,11 @@ pub fn App.key(mut a: App, code: u32, down: bool) needs { Native } {
         46 => a.sound_on = !a.sound_on
         45 => a.music_on = !a.music_on
         3 => Native.fullscreen()
+        4 => {
+            a.hdr_on = !a.hdr_on
+            Native.hdr(if a.hdr_on { 1 } else { 0 })
+            a.fx.popup(if a.hdr_on { "HDR ON" } else { "HDR OFF" }, 0.8, WHITE)
+        }
         _ => {}
     }
     match a.mode {
@@ -137,6 +145,14 @@ pub fn App.key(mut a: App, code: u32, down: bool) needs { Native } {
             if code == 36 || code == 76 || code == 49 || code == 15 { a.start() } else if code == 53 { a.mode = .Title }
         }
     }
+}
+
+/// Follows the display's headroom gently, since the system changes it in steps. More than 5 times
+/// SDR white, which a dimmed display offers, would only dazzle.
+pub fn App.follow_display(mut a: App, dt: f32) needs { Native } {
+    let to = if a.hdr_on { std.f32.min(Native.headroom(), 5.0) } else { 1.0 }
+    // Never above what the display has now, or highlights would clip.
+    a.headroom = std.f32.min(ease(a.headroom, to, 3.0, dt), std.f32.max(to, 1.0))
 }
 
 priv fn semitones(n: f32) -> f32 { std.f32.exp2(n / 12.0) }

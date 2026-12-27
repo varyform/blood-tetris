@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 - 2026-12-27
+
+- HDR: on displays that support it, light beams, sparks, glints and burning rows shine brighter than white. Everything else looks as before. `H` turns it off and on.
+
 ## 0.1.1 - 2026-12-27
 
 - The S in the title reads as an S.

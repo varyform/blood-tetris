@@ -5,7 +5,7 @@ Tetris for macOS, written in [Blood](https://github.com/anomalyco/blood). It dra
 ![Clearing four rows at once](docs/play.jpg)
 
 - **Rules:** SRS rotation with wall kicks, 7-piece bag, hold, ghost piece, five next pieces, lock delay, T-spins, back-to-back, combos and perfect clears. The best score is saved.
-- **Graphics:** bevelled glass blocks over a procedural nebula, HDR bloom, particles, light beams and shock waves that bend the picture.
+- **Graphics:** bevelled glass blocks over a procedural nebula, HDR bloom, particles, light beams and shock waves that bend the picture. On an HDR display the highlights go brighter than white.
 - **Sound:** 19 synthesized effects and a synthwave arrangement of the Russian folk song "Korobeiniki" that follows the game.
 
 ![The title screen](docs/title.jpg)
@@ -43,6 +43,7 @@ Blood is pre-alpha and changes often, so other versions may not build this.
 | Esc or P | pause |
 | M / N | sound / music on or off |
 | F | full screen |
+| H | HDR on or off |
 
 ## Code
 

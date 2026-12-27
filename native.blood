@@ -6,6 +6,8 @@ pub extern service Native {
     fn poll(mut out: [u32]) -> u32 = "tt_poll";
     fn size(mut out: [f32]) = "tt_size";
     fn advances(mut out: [f32]) = "tt_advances";
+    fn hdr(on: i32) = "tt_hdr";
+    fn headroom() -> f32 = "tt_headroom";
     fn fullscreen() = "tt_fullscreen";
     fn frame(uniforms: [f32], insts: [Inst]) = "tt_frame";
     fn probe(x: u32, y: u32, w: u32, h: u32, mut out: [f32]) = "tt_probe";

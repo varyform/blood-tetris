@@ -9,7 +9,7 @@ struct Uniforms {
     float4 mood;    // tilt x, tilt y, hue, energy
     float4 post;    // flash, aberration, dim, danger
     float4 piece;   // x, y of the falling piece, light strength, sky travel
-    float4 light;   // colour of the falling piece
+    float4 light;   // colour of the falling piece, brightest value the display can show (1 = SDR white)
     float4 wave[6]; // x, y, radius, strength
 };
 
@@ -320,6 +320,14 @@ fragment float4 up_fs(Full in [[stage_in]], texture2d<float> src [[texture(0)]])
 
 // ---- lens and film ----
 
+// Above SDR white the film curve has nothing left to give, so on an HDR display the rest of the
+// light goes on top of it, rolling off towards the display's limit. With a headroom of 1 this adds
+// nothing, and everything darker than white looks the same on both kinds of display.
+static float3 highlights(float3 x, float headroom) {
+    float room = max(headroom - 1.0, 0.0);
+    return room * (1.0 - exp(-max(x - 1.0, 0.0) * 0.45 / max(room, 1e-3)));
+}
+
 static float3 aces(float3 x) { return saturate(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)); }
 
 fragment float4 final_fs(Full in [[stage_in]], constant Uniforms &u [[buffer(0)]],
@@ -354,7 +362,8 @@ fragment float4 final_fs(Full in [[stage_in]], constant Uniforms &u [[buffer(0)]
     float pulse = 0.6 + 0.4 * sin(u.view.z * 6.0);
     col += float3(0.55, 0.01, 0.03) * u.post.w * pulse * smoothstep(0.15, 0.9, edge);
     col *= u.post.z;
-    col = aces(col * 1.05);
+    col = max(col * 1.05, 0.0);
+    col = aces(col) + highlights(col, u.light.w);
     col += (hash21(in.pos.xy + fract(u.view.z) * 61.0) - 0.5) * (1.5 / 255.0 + 0.006 * sqrt(max(col, 0.0)));
     return float4(col, 1);
 }

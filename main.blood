@@ -52,6 +52,7 @@ priv fn play() -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let dt = std.f32.min(0.05, (now - last).to_f32() / 1.0e9)
         last = now
         app.update(dt)
+        app.follow_display(dt)
         if app.save { app.save = false; save_best(dir, app.best) }
         Native.size(mut size)
         draw(app, mut canvas)

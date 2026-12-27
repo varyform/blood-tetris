@@ -206,8 +206,8 @@ priv fn draw_popups(a: App, mut c: Canvas) {
 }
 
 priv fn draw_keys(mut c: Canvas, y: f32) {
-    let keys = ["LEFT  RIGHT", "UP  X   /   Z", "A", "DOWN", "SPACE", "C  SHIFT", "ESC  P", "M   /   N", "F"]
-    let what = ["move", "turn right / left", "turn around", "fall faster", "drop", "hold", "pause", "sound / music", "full screen"]
+    let keys = ["LEFT  RIGHT", "UP  X   /   Z", "A", "DOWN", "SPACE", "C  SHIFT", "ESC  P", "M   /   N", "F   /   H"]
+    let what = ["move", "turn right / left", "turn around", "fall faster", "drop", "hold", "pause", "sound / music", "full screen / HDR"]
     for i in 0..keys.len() {
         let line = y - i.to_f32() * 0.82
         c.text(keys[i], -0.5, line, 0.5, 1.0, WHITE.times(1.0), 0.85)
@@ -314,7 +314,7 @@ pub fn uniforms(a: App, w: f32, h: f32, mut out: Vec<f32>) {
     out.push(light.r)
     out.push(light.g)
     out.push(light.b)
-    out.push(1.0)
+    out.push(a.headroom)
     for i in 0..6u64 {
         if i < f.waves.len() {
             let v = f.waves[i]

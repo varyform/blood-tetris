@@ -145,7 +145,7 @@ static void make_targets(NSUInteger w, NSUInteger h) {
     t_sky = target(w / 2, h / 2, MTLPixelFormatRGBA16Float, false);
     t_scene = target(w, h, MTLPixelFormatRGBA16Float, false);
     for (int i = 0; i < MIPS; i++) t_bloom[i] = target(w >> (i + 1), h >> (i + 1), MTLPixelFormatRGBA16Float, false);
-    if (hidden) t_probe = target(w, h, MTLPixelFormatBGRA8Unorm_sRGB, true);
+    if (hidden) t_probe = target(w, h, MTLPixelFormatRGBA16Float, true);
 }
 
 /// Opens the window. Returns 0, or a number that says which step failed.
@@ -185,7 +185,12 @@ int32_t tt_open(float w, float h, int32_t is_hidden) {
         window.contentView = view;
         layer = (CAMetalLayer *)view.layer;
         layer.device = device;
-        layer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
+        // Linear light where 1 is SDR white. Larger values reach the display if it has the headroom.
+        layer.pixelFormat = MTLPixelFormatRGBA16Float;
+        CGColorSpaceRef p3 = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+        layer.colorspace = p3;
+        CGColorSpaceRelease(p3);
+        layer.wantsExtendedDynamicRangeContent = YES;
         layer.framebufferOnly = YES;
         layer.maximumDrawableCount = 3;
 
@@ -202,7 +207,7 @@ int32_t tt_open(float w, float h, int32_t is_hidden) {
         p_bright = pipeline(lib, @"full_vs", @"bright_fs", hdr, 0);
         p_down = pipeline(lib, @"full_vs", @"down_fs", hdr, 0);
         p_up = pipeline(lib, @"full_vs", @"up_fs", hdr, 2);
-        p_final = pipeline(lib, @"full_vs", @"final_fs", MTLPixelFormatBGRA8Unorm_sRGB, 0);
+        p_final = pipeline(lib, @"full_vs", @"final_fs", hdr, 0);
         if (!p_sky || !p_backdrop || !p_shape || !p_bright || !p_down || !p_up || !p_final) return 3;
         for (int i = 0; i < FRAMES; i++) {
             uniform_buf[i] = [device newBufferWithLength:UNIFORM_FLOATS * 4 options:MTLResourceStorageModeShared];
@@ -244,6 +249,16 @@ void tt_advances(float *out, size_t n) { memcpy(out, advances, MIN(n, (size_t)95
 
 void tt_fullscreen(void) {
     if (!hidden) [window toggleFullScreen:nil];
+}
+
+/// Asks the system for extended range, or gives it back.
+void tt_hdr(int32_t on) { layer.wantsExtendedDynamicRangeContent = on != 0; }
+
+/// How bright the window's display can go right now, where 1 is SDR white. It changes with the
+/// brightness setting, the display's temperature, and the display the window is on.
+float tt_headroom(void) {
+    if (hidden || !window.screen) return 1;
+    return (float)MAX(1.0, window.screen.maximumExtendedDynamicRangeColorComponentValue);
 }
 
 static id<MTLRenderCommandEncoder> pass(id<MTLCommandBuffer> cb, id<MTLTexture> to, id<MTLRenderPipelineState> p, bool keep) {
@@ -332,15 +347,18 @@ void tt_frame(const float *uniforms, size_t uniform_count, const float *insts, s
     }
 }
 
-/// Mean r, g, b (0 to 1) of a rectangle of the last hidden frame, for the self-test.
+// The sRGB curve, carried on past 1.
+static float encode(float x) { return x <= 0.0031308f ? 12.92f * MAX(x, 0.0f) : 1.055f * powf(x, 1 / 2.4f) - 0.055f; }
+
+/// Mean sRGB-encoded r, g, b of a rectangle of the last hidden frame, for the self-test. 1 is SDR white.
 void tt_probe(uint32_t x, uint32_t y, uint32_t w, uint32_t h, float *out, size_t n) {
     if (!t_probe || n < 3 || !w || !h || x + w > tex_w || y + h > tex_h) return;
-    uint8_t *px = malloc((size_t)w * h * 4);
-    [t_probe getBytes:px bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(x, y, w, h) mipmapLevel:0];
+    __fp16 *px = malloc((size_t)w * h * 8);
+    [t_probe getBytes:px bytesPerRow:w * 8 fromRegion:MTLRegionMake2D(x, y, w, h) mipmapLevel:0];
     double sum[3] = {0};
     for (size_t i = 0; i < (size_t)w * h; i++)
-        for (int c = 0; c < 3; c++) sum[c] += px[i * 4 + 2 - c];
-    for (int c = 0; c < 3; c++) out[c] = (float)(sum[c] / ((double)w * h * 255.0));
+        for (int c = 0; c < 3; c++) sum[c] += encode(px[i * 4 + c]);
+    for (int c = 0; c < 3; c++) out[c] = (float)(sum[c] / ((double)w * h));
     free(px);
 }
 
@@ -348,12 +366,15 @@ void tt_probe(uint32_t x, uint32_t y, uint32_t w, uint32_t h, float *out, size_t
 int32_t tt_shot(const char *path, size_t len) {
     @autoreleasepool {
         if (!t_probe) return 1;
-        NSMutableData *px = [NSMutableData dataWithLength:tex_w * tex_h * 4];
-        [t_probe getBytes:px.mutableBytes bytesPerRow:tex_w * 4 fromRegion:MTLRegionMake2D(0, 0, tex_w, tex_h) mipmapLevel:0];
+        NSMutableData *light = [NSMutableData dataWithLength:tex_w * tex_h * 8], *px = [NSMutableData dataWithLength:tex_w * tex_h * 4];
+        [t_probe getBytes:light.mutableBytes bytesPerRow:tex_w * 8 fromRegion:MTLRegionMake2D(0, 0, tex_w, tex_h) mipmapLevel:0];
+        const __fp16 *from = light.bytes;
+        uint8_t *to = px.mutableBytes;
+        for (size_t i = 0; i < tex_w * tex_h * 4; i++) to[i] = (uint8_t)(MIN(encode(from[i]), 1.0f) * 255.0f + 0.5f);
         NSString *name = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
         CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef ctx = CGBitmapContextCreate(px.mutableBytes, tex_w, tex_h, 8, tex_w * 4, srgb,
-                                                 (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+                                                 (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
         CGImageRef img = CGBitmapContextCreateImage(ctx);
         NSData *png = [[[NSBitmapImageRep alloc] initWithCGImage:img] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         CGImageRelease(img);

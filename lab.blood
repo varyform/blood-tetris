@@ -7,6 +7,14 @@ const TH: f32 = 860.0
 
 struct Lab { app: App, canvas: Canvas, u: Vec<f32>, failed: u64, most: u64 }
 
+/// Draws the same moment again, for a display with this much headroom.
+priv fn Lab.redraw(mut l: Lab, headroom: f32) needs { Native } {
+    l.app.headroom = headroom
+    draw(l.app, mut l.canvas)
+    uniforms(l.app, TW, TH, mut l.u)
+    Native.frame(l.u, l.canvas.insts)
+}
+
 priv fn Lab.run(mut l: Lab, frames: u64) needs { Native } {
     for _ in 0..frames {
         l.app.update(1.0 / 60.0)
@@ -83,6 +91,14 @@ pub fn run_lab() -> u8 needs { Native, std.sys.Stdio } {
     l.run(8)
     let burning = look(0.0, cell_y(1), 0.5)
     l.expect(burning.g > before.g + 0.15, "clearing rows burn: ${show(before)} to ${show(burning)}")
+    let dark = look(cell_x(4), cell_y(16), 0.3)
+    l.redraw(4.0)
+    let hot = look(0.0, cell_y(1), 0.5)
+    let same = look(cell_x(4), cell_y(16), 0.3)
+    l.expect(burning.g <= 1.01, "SDR stays within white ${show(burning)}")
+    l.expect(hot.g > 1.15 && hot.g < 1.83, "HDR highlights go past white, within the display's limit ${show(hot)}")
+    l.expect(std.f32.abs(same.g - dark.g) < 0.02, "HDR leaves the dark parts alone: ${show(dark)}, ${show(same)}")
+    l.redraw(1.0)
     l.expect(l.app.game.phase is .Clearing, "four rows are clearing")
     Native.mix_probe(48_000, mut levels)
     l.expect(levels[0] <= 1.0 && levels[1] > 0.05, "tetris sound: peak ${levels[0]}, rms ${levels[1]}")
