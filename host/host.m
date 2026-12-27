@@ -344,6 +344,25 @@ void tt_probe(uint32_t x, uint32_t y, uint32_t w, uint32_t h, float *out, size_t
     free(px);
 }
 
+/// Writes the last hidden frame to a PNG file. Returns 0 on success.
+int32_t tt_shot(const char *path, size_t len) {
+    @autoreleasepool {
+        if (!t_probe) return 1;
+        NSMutableData *px = [NSMutableData dataWithLength:tex_w * tex_h * 4];
+        [t_probe getBytes:px.mutableBytes bytesPerRow:tex_w * 4 fromRegion:MTLRegionMake2D(0, 0, tex_w, tex_h) mipmapLevel:0];
+        NSString *name = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(px.mutableBytes, tex_w, tex_h, 8, tex_w * 4, srgb,
+                                                 (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+        CGImageRef img = CGBitmapContextCreateImage(ctx);
+        NSData *png = [[[NSBitmapImageRep alloc] initWithCGImage:img] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        CGImageRelease(img);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(srgb);
+        return [png writeToFile:name atomically:YES] ? 0 : 2;
+    }
+}
+
 // ---- audio ----
 // The game thread hands the audio thread commands through a single-writer ring; the audio thread
 // owns the voices. Sample memory is written before the command that first uses it.

@@ -340,7 +340,7 @@ fragment float4 final_fs(Full in [[stage_in]], constant Uniforms &u [[buffer(0)]
     }
     float2 uv = in.uv + bend / units * float2(1, -1);
     float2 out_dir = (in.uv - 0.5);
-    float2 split = out_dir * dot(out_dir, out_dir) * (0.006 + u.post.y * 0.05) + bend / units * float2(0.25, -0.25);
+    float2 split = out_dir * dot(out_dir, out_dir) * (0.006 + u.post.y * 0.022) + bend / units * float2(0.25, -0.25);
     float3 col;
     col.r = scene.sample(smooth_clamp, uv + split).r;
     col.g = scene.sample(smooth_clamp, uv).g;

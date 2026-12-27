@@ -1,0 +1,106 @@
+/// `tetris --screenshot DIR` renders title.png and play.png without a window. A small bot plays
+/// until it can clear four rows at once, and the picture is taken as they burn.
+namespace tetris
+
+const SHOT_W: f32 = 2560.0
+const SHOT_H: f32 = 1720.0
+
+/// How bad a well is: tall, full of holes, uneven. The last column is left open on purpose.
+priv fn badness(g: Game) -> f32 {
+    let bad: f32 = 0.0
+    let last: i32 = -1
+    for x in 0..W {
+        let top: i32 = 0
+        for y in 0..24i32 { if g.at(x, y) != 0 { top = y + 1 } }
+        for y in 0..top { if g.at(x, y) == 0 { bad += 8.0 } }
+        bad += top.to_f32() * top.to_f32() * 0.05
+        if x == W - 1 { bad += top.to_f32() * 6.0; break }
+        if last >= 0 { bad += std.f32.abs((top - last).to_f32()) }
+        last = top
+    }
+    bad
+}
+
+/// Whether an I in the last column would clear four rows.
+priv fn ready(g: Game) -> bool {
+    for y in 0..4i32 { for x in 0..W - 1 { if g.at(x, y) == 0 { return false } } }
+    for y in 0..H { if g.at(W - 1, y) != 0 { return false } }
+    true
+}
+
+/// Puts the falling piece above the best place for it.
+priv fn aim(mut g: Game) {
+    if g.piece.kind == 0 && ready(g) {
+        g.piece = Piece { kind: 0, rot: 1, x: W - 1, y: 18 }
+        return
+    }
+    let best = g.piece
+    let least: f32 = 1.0e9
+    for rot in 0..4u64 {
+        for x in -1..W + 1 {
+            let p = Piece { rot, x, ..g.piece }
+            if !g.fits(p) { continue }
+            let old = g.piece
+            g.piece = p
+            let to = g.ghost()
+            g.piece = old
+            for i in 0..4u64 { let c = to.cell(i); g.set(c.x, c.y, 1) }
+            let bad = badness(g)
+            for i in 0..4u64 { let c = to.cell(i); g.set(c.x, c.y, 0) }
+            if bad < least { least = bad; best = p }
+        }
+    }
+    g.piece = best
+}
+
+priv fn still(a: App, mut c: Canvas, mut u: Vec<f32>, path: str) -> bool needs { Native, std.sys.Stdio } {
+    draw(a, mut c)
+    uniforms(a, SHOT_W, SHOT_H, mut u)
+    Native.frame(u, c.insts)
+    if Native.shot(path) == 0 { return true }
+    std.sys.Stdio.eprintln("tetris: could not write $path")
+    false
+}
+
+pub fn take_shots(dir: str) -> u8 needs { Native, std.sys.Stdio } {
+    if Native.open(1280.0, 860.0, 1) != 0 { return 1 }
+    let advances = Vec.filled<f32>(95, 0.0)
+    Native.advances(mut advances)
+    let c = Canvas.new(move advances)
+    let u: Vec<f32> = []
+    let a = App.new(5, 0)
+    let dt: f32 = 1.0 / 60.0
+    for _ in 0..240u64 { a.update(dt) }
+    if !still(a, mut c, mut u, "$dir/title.png") { return 1 }
+
+    a.key(36, true)
+    for seed in 1..200u64 {
+        if play_until_tetris(mut a, seed) { return if still(a, mut c, mut u, "$dir/play.png") { 0 } else { 1 } }
+    }
+    std.sys.Stdio.eprintln("tetris: the bot never got there")
+    1
+}
+
+/// Plays one game up to a few frames into a four-row clear. False if the bot loses first.
+priv fn play_until_tetris(mut a: App, seed: u64) -> bool needs { Native } {
+    let dt: f32 = 1.0 / 60.0
+    a.game = Game.new(seed)
+    a.fx = Fx.new(seed)
+    a.mode = .Play
+    a.shown_score = 0
+    a.best = 0
+    for _ in 0..200u64 {
+        aim(mut a.game)
+        let big = a.game.piece.kind == 0 && a.game.piece.x == W - 1
+        for _ in 0..12u64 { a.update(dt) }
+        let shoot = big && a.game.lines >= 12 && a.game.height() >= 7
+        a.key(49, true)
+        if shoot {
+            for _ in 0..14u64 { a.update(dt) }
+            return a.game.phase is .Clearing
+        }
+        for _ in 0..30u64 { a.update(dt) }
+        if a.mode is .Over { return false }
+    }
+    false
+}

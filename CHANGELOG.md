@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 - 2026-12-27
+
+- The S in the title reads as an S.
+- Clearing four rows no longer greys out the whole screen, and colour fringes at the edges are weaker.
+- `--screenshot DIR` renders the title and a line clear to PNG files without opening a window.
+- MIT license.
+
 ## 0.1.0 - 2026-12-27
 
 First release.

@@ -9,6 +9,7 @@ pub extern service Native {
     fn fullscreen() = "tt_fullscreen";
     fn frame(uniforms: [f32], insts: [Inst]) = "tt_frame";
     fn probe(x: u32, y: u32, w: u32, h: u32, mut out: [f32]) = "tt_probe";
+    fn shot(path: [u8]) -> i32 = "tt_shot";
     fn audio_open() -> i32 = "tt_audio_open";
     fn sample(id: u32, data: [f32]) = "tt_sample";
     fn play(id: u32, gain: f32, pan: f32, rate: f32) = "tt_play";

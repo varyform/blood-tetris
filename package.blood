@@ -1,6 +1,6 @@
 Package {
     name: "tetris"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "tetris.main"
     caps: [.Fs, .Env, .Stdio]
     ffi: Ffi {

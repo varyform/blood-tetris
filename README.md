@@ -2,9 +2,13 @@
 
 Tetris for macOS, written in [Blood](https://github.com/anomalyco/blood). It draws on the GPU with Metal and computes every sound itself: there are no image or audio files.
 
+![Clearing four rows at once](docs/play.jpg)
+
 - **Rules:** SRS rotation with wall kicks, 7-piece bag, hold, ghost piece, five next pieces, lock delay, T-spins, back-to-back, combos and perfect clears. The best score is saved.
 - **Graphics:** bevelled glass blocks over a procedural nebula, HDR bloom, particles, light beams and shock waves that bend the picture.
 - **Sound:** 19 synthesized effects and a synthwave arrangement of the Russian folk song "Korobeiniki" that follows the game.
+
+![The title screen](docs/title.jpg)
 
 ## Build and run
 
@@ -49,7 +53,7 @@ Blood is pre-alpha and changes often, so other versions may not build this.
 | `fx.blood` | particles, waves, shake and springs |
 | `canvas.blood`, `draw.blood` | the shapes and shader uniforms of a frame |
 | `app.blood`, `main.blood` | menus, keys and the main loop |
-| `lab.blood` | the self-test |
+| `lab.blood`, `shots.blood` | the self-test, and the bot that takes the screenshots |
 | `host/` | Objective-C window, Metal passes and audio mixer, and the shaders |
 
 ## Test
@@ -60,3 +64,9 @@ blood test
 ```
 
 The self-test runs the real renderer and mixer without a window or a speaker and checks the colours and levels that come out.
+
+`./tetris --screenshot DIR` renders the two pictures above as PNG files.
+
+## License
+
+[MIT](LICENSE)
