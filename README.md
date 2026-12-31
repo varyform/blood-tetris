@@ -1,5 +1,7 @@
 # Blood Tetris
 
+[![BloodPkg](https://bloodpkg.org/badge/varyform/blood-tetris.svg)](https://bloodpkg.org/pkg/varyform/blood-tetris/)
+
 Tetris for macOS, written in [Blood](https://github.com/anomalyco/blood). It draws on the GPU with Metal and computes every sound itself: there are no image or audio files.
 
 ![Clearing four rows at once](docs/play.jpg)
